@@ -6,7 +6,7 @@
  * porcentajes que la planilla no usa para estos tipos.
  *
  * Lo que importa para RRHH: el nombre, un código corto (se propone solo), la
- * CATEGORÍA con lo que significa para el tope legal, y un monto habitual opcional
+ * CATEGORÍA con el orden en que se cobra y el tope de ley que se avisa, y un monto habitual opcional
  * que se propone al asignarlo. El código no se cambia después: viaja en los archivos.
  */
 
@@ -80,7 +80,7 @@ export default function TipoDeduccionModal({ tipo, codigosOcupados, onCerrar }: 
       if (!res.ok) throw new Error(d.error ?? "No se pudo guardar el tipo de deducción.");
       if (nuevo) avisar.exito(`Tipo «${nombre.trim()}» creado con el código ${codigoFinal}.`);
       else if (!activo && d.asignadas > 0) avisar.exito(`Guardado. ${d.asignadas} empleado(s) lo tienen asignado: se les sigue cobrando hasta que se quite en su deducción.`);
-      else if (d.cambioCategoria && d.asignadas > 0) avisar.exito(`Guardado. A ${d.asignadas} empleado(s) se les cobra con el tope de la nueva categoría desde la próxima planilla.`);
+      else if (d.cambioCategoria && d.asignadas > 0) avisar.exito(`Guardado. A ${d.asignadas} empleado(s) se les cobra en el orden de la nueva categoría desde la próxima planilla.`);
       else avisar.exito("Tipo de deducción guardado.");
       router.refresh();
       onCerrar();

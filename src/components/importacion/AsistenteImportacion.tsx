@@ -421,7 +421,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                     </p>
                     <p className="mt-0.5 text-xs text-blue-900">
                       {montosDelPeriodo?.puedeCrearTipos
-                        ? "Diga qué es cada una: un tipo nuevo, un tipo que ya existe con otro nombre en su planilla (se recordará para los próximos archivos) o nada. Revise la categoría de los nuevos: decide hasta cuánto se cobra. Después se vuelve a revisar el archivo; nada se aplica todavía."
+                        ? "Diga qué es cada una: un tipo nuevo, un tipo que ya existe con otro nombre en su planilla (se recordará para los próximos archivos) o nada. Revise la categoría de los nuevos: decide en qué orden se cobra. Después se vuelve a revisar el archivo; nada se aplica todavía."
                         : `Mientras no existan, se ignoran: ${nuevos.map((t) => t.cabecera).join(", ")}. Pida a quien configura las deducciones que las cree (Tipos de deducción → Nuevo tipo o Importar tipos) y vuelva a subir el archivo.`}
                     </p>
                   </div>

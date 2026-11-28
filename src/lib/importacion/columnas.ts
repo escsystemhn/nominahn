@@ -237,7 +237,7 @@ export const COLUMNAS_TIPO_DEDUCCION: readonly ColumnaCsv[] = [
   {
     clave: "categoria",
     etiqueta: "Categoria",
-    descripcion: "Elija de la lista. Decide hasta cuánto se cobra: Préstamo de la empresa y Embargo judicial, hasta la cuarta parte de lo que excede al mínimo (Arts. 371-372); Pensión alimenticia, hasta el 50 %; AFP baja la base del ISR; las demás, sin pasar del neto. Obligatoria al crear.",
+    descripcion: "Elija de la lista. Decide en qué orden se cobra: primero Pensión alimenticia y Embargo judicial; después Préstamo de la empresa, Adelanto y Cooperativa; al final las demás. Todo se cobra completo, sin dejar el neto en negativo; si alguna pasa el tope de ley (Arts. 371-372), el borrador lo avisa. AFP baja la base del ISR. Obligatoria al crear.",
     requerido: true,
     ejemplo: "Cooperativa",
   },

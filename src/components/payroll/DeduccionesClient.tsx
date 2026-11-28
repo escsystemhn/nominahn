@@ -218,7 +218,7 @@ export default function DeduccionesClient({
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="max-w-2xl text-sm text-gray-600">
-              El catálogo de descuentos de la empresa. La categoría decide hasta cuánto se cobra; cada tipo es una columna en el archivo de montos del período.
+              El catálogo de descuentos de la empresa. Todo se cobra completo y la categoría decide en qué orden; cada tipo es una columna en el archivo de montos del período.
             </p>
             <BarraDatos
               recurso="tipos-deduccion"

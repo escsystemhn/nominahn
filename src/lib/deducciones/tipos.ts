@@ -3,8 +3,10 @@
  * códigos y lectura de lo que se escribe en una plantilla. PURO: sirve en el
  * navegador y en el servidor.
  *
- * LA CATEGORÍA NO ES UNA ETIQUETA: decide hasta cuánto se cobra (Arts. 371 a 373 del
- * Código del Trabajo, ver `aplicarDeducciones`) y si baja la base del ISR (AFP). Por
+ * LA CATEGORÍA NO ES UNA ETIQUETA: decide en qué orden se cobra y qué tope de ley se
+ * avisa en el borrador (Arts. 371 a 373 del Código del Trabajo, ver `aplicarDeducciones`;
+ * desde el 2026-11-21 todo se cobra completo, sin dejar el neto en negativo) y si baja la
+ * base del ISR (AFP). Por
  * eso cada una lleva su ayuda, y por eso no se ofrecen «Legal» ni «Impuesto»: los
  * tipos de ley (IHSS, RAP, INFOP) y la retención fija de ISR son del sistema y se
  * configuran en Parámetros de ley; uno nuevo con esa categoría no lo calcularía nadie.
@@ -20,14 +22,14 @@ export interface InfoCategoria {
 }
 
 export const CATEGORIAS: readonly InfoCategoria[] = [
-  { valor: "VOLUNTARIA", etiqueta: "Descuento autorizado", ayuda: "Seguros, préstamos de banco o del RAP, cuentas por cobrar y otros que el trabajador autorizó por escrito. Se cobran sin pasar del neto." },
-  { valor: "COOPERATIVA", etiqueta: "Cooperativa", ayuda: "Aportaciones y préstamos de cooperativa (Art. 373). Se cobran sin pasar del neto." },
-  { valor: "PRESTAMO", etiqueta: "Préstamo de la empresa", ayuda: "Deuda con el patrono: se cobra hasta la cuarta parte de lo que excede al salario mínimo (Art. 372). Lo que no alcanza queda en el saldo." },
-  { valor: "ADELANTO", etiqueta: "Adelanto de salario", ayuda: "Anticipo a cuenta del salario: se descuenta completo, sin pasar del neto." },
+  { valor: "VOLUNTARIA", etiqueta: "Descuento autorizado", ayuda: "Seguros, préstamos de banco o del RAP, cuentas por cobrar y otros que el trabajador autorizó por escrito. Se cobran completos, después de los demás." },
+  { valor: "COOPERATIVA", etiqueta: "Cooperativa", ayuda: "Aportaciones y préstamos de cooperativa (Art. 373). Se cobran completos, después de los préstamos y adelantos." },
+  { valor: "PRESTAMO", etiqueta: "Préstamo de la empresa", ayuda: "Deuda con el patrono: se cobra completa, después de lo judicial. Si pasa la cuarta parte de lo que excede al salario mínimo (Art. 372), el borrador lo avisa. Lo que no alcanza queda en el saldo." },
+  { valor: "ADELANTO", etiqueta: "Adelanto de salario", ayuda: "Anticipo a cuenta del salario: se descuenta completo, después de los préstamos." },
   { valor: "AFP", etiqueta: "AFP o fondo de pensiones", ayuda: "Aporte voluntario a una AFP: se resta antes de calcular el ISR." },
-  { valor: "PENSION_ALIMENTICIA", etiqueta: "Pensión alimenticia (judicial)", ayuda: "Orden judicial: hasta el 50 % del salario, incluso del mínimo (Art. 371). Se cobra primero." },
-  { valor: "EMBARGO", etiqueta: "Embargo judicial", ayuda: "Orden judicial: comparte con los préstamos de la empresa la cuarta parte de lo que excede al mínimo (Art. 371)." },
-  { valor: "OTRO", etiqueta: "Otro", ayuda: "Cualquier otro descuento autorizado. Se cobra sin pasar del neto." },
+  { valor: "PENSION_ALIMENTICIA", etiqueta: "Pensión alimenticia (judicial)", ayuda: "Orden judicial: se cobra primero, completa. Si pasa el 50 % del salario (Art. 371), el borrador lo avisa." },
+  { valor: "EMBARGO", etiqueta: "Embargo judicial", ayuda: "Orden judicial: se cobra después de la pensión, completo. Si con los préstamos de la empresa pasa la cuarta parte de lo que excede al mínimo (Art. 371), el borrador lo avisa." },
+  { valor: "OTRO", etiqueta: "Otro", ayuda: "Cualquier otro descuento autorizado. Se cobra completo, al final." },
 ];
 
 const POR_VALOR = new Map(CATEGORIAS.map((c) => [c.valor, c]));
