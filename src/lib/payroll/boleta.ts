@@ -187,6 +187,50 @@ export function entidadLegal(
   return { nombre: empresa.nombre, rtn: empresa.rtn };
 }
 
+/** Quién paga y dónde trabaja la persona, como lo imprime el membrete. */
+export interface EncabezadoLegal {
+  /** Razón social y RTN de quien paga (`entidadLegal`). */
+  nombre: string;
+  rtn: string;
+  /** La sucursal del modelo, si no se llama igual que la empresa ni que quien paga. */
+  sucursal: string | null;
+  /** La división, si no se llama igual que quien paga. */
+  division: string | null;
+  /** «Grupo PAGSA», «Sucursal San Pedro Sula» (ver `ubicacionDeMembrete`). */
+  ubicacion: string[];
+  direccion: string | null;
+  telefono: string | null;
+}
+
+/**
+ * El encabezado de un documento de la persona: el comprobante y, desde el 2026-12-03, las
+ * constancias (pedido de Edbin: «en la información de la empresa debe salir la sucursal
+ * donde trabaja»). Una sola regla para los dos.
+ */
+export function encabezadoLegal(
+  empresa: { nombre: string; rtn: string; direccion?: string | null; telefono?: string | null },
+  sucursal: SucursalBoleta | null,
+  divisionDeLinea: { nombre: string; rtn?: string | null } | null,
+  jerarquia: boolean,
+): EncabezadoLegal {
+  const entidad = entidadLegal(empresa, sucursal, divisionDeLinea);
+  const igual = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  // Una instalación con una sola sucursal suele llamarla igual que la empresa; y el grupo
+  // que ya encabeza el documento (por su RTN) no se repite debajo.
+  const sucursalVisible = sucursal && !igual(sucursal.nombre, empresa.nombre) && !igual(sucursal.nombre, entidad.nombre) ? sucursal.nombre : null;
+  const divisionNombre = divisionDeLinea?.nombre ?? null;
+  const division = divisionNombre && !igual(divisionNombre, entidad.nombre) ? divisionNombre : null;
+  return {
+    nombre: entidad.nombre,
+    rtn: entidad.rtn,
+    sucursal: sucursalVisible,
+    division,
+    ubicacion: ubicacionDeMembrete(sucursalVisible, division, jerarquia),
+    direccion: sucursal?.direccion || empresa.direccion || null,
+    telefono: sucursal?.telefono || empresa.telefono || null,
+  };
+}
+
 /** Mismo trato que el reporte: lo de la línea primero; si no lo guardó, lo actual del empleado. */
 export function sucursalDeBoleta(ubicacion: UbicacionBoleta | undefined, empleado: ContextoBoleta["empleado"]): SucursalBoleta | null {
   return ubicacion?.sucursal ?? empleado.sucursal ?? null;
@@ -220,25 +264,19 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
   const sucursal = sucursalDeBoleta(ctx.ubicacion, ctx.empleado);
   const departamento = ctx.ubicacion?.departamento ?? ctx.empleado.departamento;
   const neto = money(detalle.salarioNeto);
-  const entidad = entidadLegal(ctx.empresa, sucursal, ctx.ubicacion?.division ?? null);
-  const igual = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  // Una instalación con una sola sucursal suele llamarla igual que la empresa; y el grupo
-  // que ya encabeza el comprobante (por su RTN) no se repite debajo.
-  const sucursalVisible = sucursal && !igual(sucursal.nombre, ctx.empresa.nombre) && !igual(sucursal.nombre, entidad.nombre) ? sucursal.nombre : null;
-  const divisionNombre = ctx.ubicacion?.division?.nombre ?? null;
-  const division = divisionNombre && !igual(divisionNombre, entidad.nombre) ? divisionNombre : null;
+  const enc = encabezadoLegal(ctx.empresa, sucursal, ctx.ubicacion?.division ?? null, !!ctx.jerarquia);
   // La de comisiones no paga días ni sueldo: el período es el mes de las ventas.
   const deComisiones = ctx.planilla.clase === "COMISIONES";
 
   return {
     estado: ctx.planilla.estado,
-    empresa: entidad.nombre,
-    empresaRtn: entidad.rtn,
-    sucursal: sucursalVisible,
-    ubicacion: ubicacionDeMembrete(sucursalVisible, division, !!ctx.jerarquia),
-    direccion: sucursal?.direccion || ctx.empresa.direccion || null,
-    telefono: sucursal?.telefono || ctx.empresa.telefono || null,
-    division,
+    empresa: enc.nombre,
+    empresaRtn: enc.rtn,
+    sucursal: enc.sucursal,
+    ubicacion: enc.ubicacion,
+    direccion: enc.direccion,
+    telefono: enc.telefono,
+    division: enc.division,
     departamento: departamento?.nombre ?? null,
     // El de la línea; una línea anterior al 2026-11-14 no lo guardó y muestra el actual.
     puesto: ctx.ubicacion?.puesto ?? ctx.empleado.puesto?.nombre ?? null,

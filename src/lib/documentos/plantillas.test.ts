@@ -10,8 +10,12 @@ import {
   textoAntiguedad,
   PLANTILLAS_POR_OMISION,
   LINEA_VACIA,
+  MODELOS_ANTERIORES,
+  actualizacionDeModelo,
+  usaIngresos,
   type DatosContexto,
 } from "./plantillas";
+import { tablaComoTexto } from "./bloques";
 
 const f = (s: string) => new Date(`${s}T00:00:00Z`);
 
@@ -29,6 +33,10 @@ const base: DatosContexto = {
   empresa: { nombre: "Comercial del Valle, S. de R.L.", rtn: "05019000123456", direccion: "SPS", telefono: null },
   firmante: { nombre: "Ana Mejía", cargo: "Gerente de RRHH", identidad: "0501-1980-00001", ciudad: "San Pedro Sula" },
   destinatario: "",
+  ingresos: {
+    tabla: tablaComoTexto({ columnas: ["Detalle", "Mensual"], filas: [{ tipo: "neto", concepto: "Ingresos netos", monto: "13,250.00" }] }),
+    mes: "septiembre de 2026",
+  },
   hoy: f("2026-10-15"),
   moneda: (n) => `L ${n.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
 };
@@ -95,9 +103,89 @@ describe("contexto y resolución", () => {
       expect(r.faltantes, p.codigo).toEqual([]);
     }
     const constancia = resolverPlantilla(PLANTILLAS_POR_OMISION[1].contenido, construirContexto(base)).texto;
-    expect(constancia).toContain("la señora **Wendy Paola Andino Cruz**, identificada");
-    expect(constancia).toContain("(TRECE MIL DOSCIENTOS CINCUENTA LEMPIRAS CON 00/100)");
-    expect(constancia).toContain("San Pedro Sula, a los quince días del mes de octubre del año dos mil veintiséis.");
+    expect(constancia).toContain(
+      "Por este medio se **HACE CONSTAR** que la señora **Wendy Paola Andino Cruz** es empleada permanente de la empresa **Comercial del Valle, S. de R.L.** desde el 1 de agosto de 2023, desempeñándose como Analista de RRHH – Sucursal San Pedro Sula."
+    );
+    expect(constancia).toContain("A continuación se detalla la información correspondiente a los ingresos de la empleada:\n\n[[tabla:");
+    expect(constancia).toContain("Para los fines que al interesado convengan, se le extiende la presente en la ciudad de San Pedro Sula, a los quince días del mes de octubre del año dos mil veintiséis.");
+    // La de trabajo dice lo mismo, sin la tabla.
+    const sinIngresos = resolverPlantilla(PLANTILLAS_POR_OMISION[0].contenido, construirContexto(base)).texto;
+    expect(sinIngresos).toContain("es empleada permanente de la empresa");
+    expect(sinIngresos).not.toContain("[[tabla:");
+  });
+
+  it("la condición sale del contrato y concuerda con el género", () => {
+    const con = (tipoContrato: string, genero: string) => construirContexto({ ...base, empleado: { ...base.empleado, tipoContrato, genero } });
+    expect(con("INDEFINIDO", "M")["empleado.condicion"]).toBe("empleado permanente");
+    expect(con("INDEFINIDO", "F")["empleado.condicion"]).toBe("empleada permanente");
+    expect(con("TEMPORAL", "F")["empleado.condicion"]).toBe("empleada temporal");
+    expect(con("PRUEBA", "M")["empleado.condicion"]).toBe("empleado en período de prueba");
+    expect(con("SERVICIO", "F")["empleado.condicion"]).toBe("prestadora de servicios profesionales");
+    expect(con("OTRO", "M")["empleado.condicion"]).toBe("empleado");
+    expect(con("INDEFINIDO", "M")["empleado.delEmpleado"]).toBe("del empleado");
+    expect(con("INDEFINIDO", "F")["empleado.delEmpleado"]).toBe("de la empleada");
+  });
+
+  it("a quien ya salió: «laboró como … para la empresa … desde el … hasta el …»", () => {
+    const fuera = (fechaSalida: Date | null, genero = "M") =>
+      construirContexto({ ...base, empleado: { ...base.empleado, genero, fechaSalida } });
+    const c = fuera(f("2026-09-30"));
+    expect(c["empleado.relacionLaboral"]).toBe("laboró como empleado permanente para la empresa");
+    expect(c["empleado.periodoLaboral"]).toBe("desde el 1 de agosto de 2023 hasta el 30 de septiembre de 2026");
+    expect(c["empleado.fechaSalida"]).toBe("30 de septiembre de 2026");
+    const texto = resolverPlantilla(PLANTILLAS_POR_OMISION[0].contenido, fuera(f("2026-09-30"), "F")).texto;
+    expect(texto).toContain(
+      "la señora **Wendy Paola Andino Cruz** laboró como empleada permanente para la empresa **Comercial del Valle, S. de R.L.** desde el 1 de agosto de 2023 hasta el 30 de septiembre de 2026, desempeñándose como Analista de RRHH – Sucursal San Pedro Sula."
+    );
+    // El mismo día de la salida ya habla en pasado; una salida anunciada para después, todavía no.
+    expect(fuera(f("2026-10-15"))["empleado.relacionLaboral"]).toMatch(/^laboró/);
+    expect(fuera(f("2026-10-31"))["empleado.relacionLaboral"]).toBe("es empleado permanente de la empresa");
+    expect(fuera(f("2026-10-31"))["empleado.periodoLaboral"]).toBe("desde el 1 de agosto de 2023");
+    // Sigue trabajando: en presente y sin fecha de salida.
+    expect(construirContexto(base)["empleado.relacionLaboral"]).toBe("es empleada permanente de la empresa");
+    expect(construirContexto(base)["empleado.fechaSalida"]).toBe("");
+  });
+
+  it("sin mes pagado, la tabla queda como faltante", () => {
+    const r = resolverPlantilla(PLANTILLAS_POR_OMISION[1].contenido, construirContexto({ ...base, ingresos: null }));
+    expect(r.faltantes).toEqual(["ingresos.tabla"]);
+    expect(usaIngresos(PLANTILLAS_POR_OMISION[1].contenido)).toBe(true);
+    expect(usaIngresos(PLANTILLAS_POR_OMISION[0].contenido)).toBe(false);
+    expect(usaIngresos("Neto de {{ ingresos.mes }}")).toBe(true);
+  });
+});
+
+describe("paso de las plantillas del sistema al modelo nuevo", () => {
+  it("la que nadie editó pasa al modelo nuevo, con su nombre y título nuevos", () => {
+    for (const codigo of ["CONSTANCIA_TRABAJO", "CONSTANCIA_SALARIO"]) {
+      // Cada modelo anterior: el de octubre y el primero del 2026-12-03 (sin «hasta el…»).
+      expect(MODELOS_ANTERIORES[codigo].length, codigo).toBe(2);
+      for (const antes of MODELOS_ANTERIORES[codigo]) {
+        const vigente = PLANTILLAS_POR_OMISION.find((p) => p.codigo === codigo)!;
+        expect(actualizacionDeModelo(codigo, antes)).toEqual({ contenido: vigente.contenido, nombre: vigente.nombre, titulo: vigente.titulo });
+        // Con saltos de Windows también es la misma.
+        expect(actualizacionDeModelo(codigo, { ...antes, contenido: antes.contenido.replace(/\n/g, "\r\n") })?.contenido).toBe(vigente.contenido);
+      }
+    }
+  });
+
+  it("el primer modelo del 2026-12-03 decía lo mismo a quien sigue trabajando", () => {
+    for (const codigo of ["CONSTANCIA_TRABAJO", "CONSTANCIA_SALARIO"]) {
+      const vigente = resolverPlantilla(PLANTILLAS_POR_OMISION.find((p) => p.codigo === codigo)!.contenido, construirContexto(base)).texto;
+      expect(resolverPlantilla(MODELOS_ANTERIORES[codigo][0].contenido, construirContexto(base)).texto, codigo).toBe(vigente);
+    }
+  });
+
+  it("la editada no se toca; el nombre cambiado se respeta", () => {
+    const antes = MODELOS_ANTERIORES.CONSTANCIA_SALARIO[0];
+    expect(actualizacionDeModelo("CONSTANCIA_SALARIO", { ...antes, contenido: antes.contenido + " Atentamente." })).toBeNull();
+    expect(actualizacionDeModelo("CONSTANCIA_SALARIO", { ...antes, nombre: "Constancia para bancos" })).toEqual({
+      contenido: PLANTILLAS_POR_OMISION[1].contenido,
+      titulo: PLANTILLAS_POR_OMISION[1].titulo,
+    });
+    // La que ya está al día, y una sin modelos anteriores, tampoco.
+    expect(actualizacionDeModelo("CONSTANCIA_SALARIO", PLANTILLAS_POR_OMISION[1])).toBeNull();
+    expect(actualizacionDeModelo("CONTRATO_INDEFINIDO", PLANTILLAS_POR_OMISION[2])).toBeNull();
   });
 });
 

@@ -6,7 +6,8 @@
  * lea un archivo o descargue algo.
  *
  * Marcado mínimo en el texto de las plantillas: `**negrita**`. Nada más: el
- * documento lo firma una persona y tiene que leerse igual en cualquier lado.
+ * documento lo firma una persona y tiene que leerse igual en cualquier lado. La
+ * única otra pieza es la tabla que escribe el sistema (`bloques.ts`).
  */
 
 import type { Content, ContentText, TDocumentDefinitions } from "pdfmake/interfaces";
@@ -14,6 +15,9 @@ import { pdfmakeListo } from "@/lib/reportes/salida";
 import { PRODUCTO } from "@/lib/marca";
 import { LOGO_CAJA_ALTO, LOGO_CAJA_ANCHO } from "@/lib/organizacion/logo";
 import type { LogoDocumento } from "@/lib/organizacion/logo-bd";
+import { bloques, type TablaDoc } from "./bloques";
+
+export { parrafos } from "./bloques";
 
 const TINTA = "#0D2B38";
 const LINEA = "#C9D3D8";
@@ -25,6 +29,8 @@ export interface EmpresaDoc {
   direccion?: string | null;
   telefono?: string | null;
   email?: string | null;
+  /** Bajo el nombre: «Grupo PAGSA», «Sucursal San Pedro Sula» (dónde trabaja la persona). */
+  ubicacion?: string[];
   /** El de la sucursal de la persona, si tiene. */
   logo?: LogoDocumento | null;
 }
@@ -65,21 +71,13 @@ export function fragmentos(texto: string): ContentText["text"] {
   return salida;
 }
 
-/** Párrafos separados por una o más líneas en blanco; los saltos simples se respetan. */
-export function parrafos(texto: string): string[] {
-  return texto
-    .replace(/\r\n/g, "\n")
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-}
-
 function membrete(e: EmpresaDoc): Content {
   const linea2 = [e.rtn ? `RTN ${e.rtn}` : null, e.telefono ? `Tel. ${e.telefono}` : null, e.email].filter(Boolean).join("   ");
   return {
     stack: [
       e.logo ? { image: `data:image/png;base64,${e.logo.png.toString("base64")}`, fit: [LOGO_CAJA_ANCHO * 0.75, LOGO_CAJA_ALTO * 0.75], margin: [0, 0, 0, 8] } : { text: "" },
       { text: e.nombre, fontSize: 13, bold: true, color: TINTA },
+      ...(e.ubicacion ?? []).map((l, i) => ({ text: l, fontSize: 9.5, bold: true, color: TINTA, margin: [0, i === 0 ? 3 : 1, 0, 0] })),
       e.direccion ? { text: e.direccion, fontSize: 8.5, color: TENUE, margin: [0, 2, 0, 0] } : { text: "" },
       linea2 ? { text: linea2, fontSize: 8.5, color: TENUE, margin: [0, 1, 0, 0] } : { text: "" },
       { canvas: [{ type: "line", x1: 0, y1: 6, x2: 516, y2: 6, lineWidth: 0.8, lineColor: TINTA }] },
@@ -123,16 +121,75 @@ export interface DatosCarta {
   marcaAgua?: string | null;
 }
 
-/** Constancia, contrato o carta: membrete, título, párrafos justificados y firmas. */
+/** Ancho de la tabla de la constancia: concepto y monto. */
+const ANCHOS_TABLA = [210, 100] as const;
+
+/**
+ * Una tabla de dos columnas (concepto y monto), angosta y centrada, como la de la constancia
+ * con ingresos: los conceptos sangrados, los totales con raya encima y el neto resaltado.
+ */
+export function tablaPdf(t: TablaDoc): Content {
+  const celda = (texto: string, o: Record<string, unknown> = {}) => ({ text: texto, fontSize: 9.5, margin: [6, 3, 6, 3], ...o });
+  const cuerpo: unknown[][] = [
+    [
+      celda(t.columnas[0], { bold: true, color: "#FFFFFF", fillColor: TINTA, margin: [6, 4, 6, 4] }),
+      celda(t.columnas[1], { bold: true, color: "#FFFFFF", fillColor: TINTA, alignment: "right", margin: [6, 4, 6, 4] }),
+    ],
+  ];
+  for (const f of t.filas) {
+    if (f.tipo === "seccion") {
+      cuerpo.push([celda(f.concepto, { bold: true, color: TINTA, colSpan: 2, margin: [6, 6, 6, 2] }), {}]);
+    } else if (f.tipo === "concepto") {
+      cuerpo.push([celda(f.concepto, { margin: [16, 2, 6, 2] }), celda(f.monto, { alignment: "right", margin: [6, 2, 6, 2] })]);
+    } else if (f.tipo === "total") {
+      cuerpo.push([celda(f.concepto, { bold: true }), celda(f.monto, { bold: true, alignment: "right" })]);
+    } else {
+      cuerpo.push([
+        celda(f.concepto, { bold: true, fontSize: 10.5, fillColor: "#EBF0F2", margin: [6, 5, 6, 5] }),
+        celda(f.monto, { bold: true, fontSize: 10.5, fillColor: "#EBF0F2", alignment: "right", margin: [6, 5, 6, 5] }),
+      ]);
+    }
+  }
+  // Raya sobre cada total y sobre el neto (fila i + 1 del cuerpo, que lleva el encabezado), y el marco.
+  const rayas = new Set(t.filas.flatMap((f, i) => (f.tipo === "total" || f.tipo === "neto" ? [i + 1] : [])));
+  const ancho = ANCHOS_TABLA[0] + ANCHOS_TABLA[1];
+  return {
+    stack: [
+      {
+        table: { headerRows: 1, widths: [...ANCHOS_TABLA], body: cuerpo, dontBreakRows: true },
+        layout: {
+          hLineWidth: (i: number, nodo: { table: { body: unknown[] } }) => (i === 0 || i === 1 || i === nodo.table.body.length || rayas.has(i) ? 0.6 : 0),
+          vLineWidth: (i: number) => (i === 0 || i === 2 ? 0.6 : 0),
+          hLineColor: () => LINEA,
+          vLineColor: () => LINEA,
+          paddingLeft: () => 0,
+          paddingRight: () => 0,
+          paddingTop: () => 0,
+          paddingBottom: () => 0,
+        },
+      },
+      t.nota ? { text: t.nota, fontSize: 8, color: TENUE, margin: [0, 4, 0, 0] } : { text: "" },
+    ],
+    // Centrada en el ancho útil de la carta (516 pt).
+    margin: [(516 - ancho) / 2, 2, 0, 14],
+    unbreakable: true,
+  } as unknown as Content;
+}
+
+/** Constancia, contrato o carta: membrete, título, párrafos justificados (y tablas) y firmas. */
 export async function pdfCarta(d: DatosCarta): Promise<Buffer> {
   const pdfmake = pdfmakeListo();
-  const cuerpo: Content[] = parrafos(d.contenido).map((p) => ({
-    text: fragmentos(p),
-    fontSize: 10.5,
-    lineHeight: 1.35,
-    alignment: "justify" as const,
-    margin: [0, 0, 0, 10],
-  }));
+  const cuerpo: Content[] = bloques(d.contenido).map((b) =>
+    b.tipo === "tabla"
+      ? tablaPdf(b.tabla)
+      : ({
+          text: fragmentos(b.texto),
+          fontSize: 10.5,
+          lineHeight: 1.35,
+          alignment: "justify" as const,
+          margin: [0, 0, 0, 10],
+        } as Content)
+  );
 
   const definicion: TDocumentDefinitions = {
     pageSize: "LETTER",

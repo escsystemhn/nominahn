@@ -24,6 +24,10 @@ export const VARIABLES: { grupo: string; variables: VariableDoc[] }[] = [
       { clave: "empleado.nombreCompleto", etiqueta: "Nombre completo" },
       { clave: "empleado.tratamiento", etiqueta: "«el señor» o «la señora»" },
       { clave: "empleado.identificadoA", etiqueta: "«identificado» o «identificada»" },
+      { clave: "empleado.condicion", etiqueta: "«empleado permanente», «empleada temporal»… (por el contrato)" },
+      { clave: "empleado.relacionLaboral", etiqueta: "«es empleado permanente de la empresa», o «laboró como … para la empresa» si ya salió" },
+      { clave: "empleado.periodoLaboral", etiqueta: "«desde el …», o «desde el … hasta el …» si ya salió" },
+      { clave: "empleado.delEmpleado", etiqueta: "«del empleado» o «de la empleada»" },
       { clave: "empleado.identidad", etiqueta: "Número de identidad" },
       { clave: "empleado.rtn", etiqueta: "RTN" },
       { clave: "empleado.codigo", etiqueta: "Código de empleado" },
@@ -31,6 +35,7 @@ export const VARIABLES: { grupo: string; variables: VariableDoc[] }[] = [
       { clave: "empleado.departamento", etiqueta: "Departamento" },
       { clave: "empleado.sucursal", etiqueta: "Sucursal" },
       { clave: "empleado.fechaIngreso", etiqueta: "Fecha de ingreso (en palabras)" },
+      { clave: "empleado.fechaSalida", etiqueta: "Fecha de salida (en palabras)" },
       { clave: "empleado.antiguedad", etiqueta: "Antigüedad" },
       { clave: "empleado.tipoContrato", etiqueta: "Tipo de contrato" },
       { clave: "empleado.salarioMensual", etiqueta: "Salario mensual" },
@@ -52,6 +57,13 @@ export const VARIABLES: { grupo: string; variables: VariableDoc[] }[] = [
       { clave: "contrato.lugar", etiqueta: "Lugar de trabajo" },
       { clave: "contrato.formaPago", etiqueta: "Periodicidad del pago" },
       { clave: "contrato.medioPago", etiqueta: "Medio de pago" },
+    ],
+  },
+  {
+    grupo: "Ingresos (último mes pagado)",
+    variables: [
+      { clave: "ingresos.tabla", etiqueta: "Tabla de ingresos y deducciones (párrafo propio)" },
+      { clave: "ingresos.mes", etiqueta: "Mes de los montos («noviembre de 2026»)" },
     ],
   },
   {
@@ -125,6 +137,14 @@ const TIPO_CONTRATO_TEXTO: Record<string, string> = {
 
 const FORMA_PAGO: Record<string, string> = { MENSUAL: "mensual", QUINCENAL: "quincenal", SEMANAL: "semanal" };
 
+/** «es empleado permanente de la empresa…» (formato de constancia de Edbin, 2026-12-03). [masculino, femenino]. */
+const CONDICION: Record<string, [string, string]> = {
+  INDEFINIDO: ["empleado permanente", "empleada permanente"],
+  TEMPORAL: ["empleado temporal", "empleada temporal"],
+  PRUEBA: ["empleado en período de prueba", "empleada en período de prueba"],
+  SERVICIO: ["prestador de servicios profesionales", "prestadora de servicios profesionales"],
+};
+
 export interface DatosContexto {
   empleado: {
     primerNombre: string;
@@ -140,15 +160,23 @@ export interface DatosContexto {
     direccion?: string | null;
     fechaNacimiento?: Date | null;
     fechaIngreso: Date;
+    /** Con fecha de salida ya cumplida, la constancia habla en pasado: «laboró… hasta el…». */
+    fechaSalida?: Date | null;
     tipoContrato: string;
     tipoPlanilla: string;
     salarioBase: number;
     cuentaBancaria?: string | null;
     puesto?: string | null;
     departamento?: string | null;
+    /** Donde trabaja, como la llama la pantalla: con la jerarquía de nómina, la división. */
     sucursal?: string | null;
     sucursalDireccion?: string | null;
   };
+  /**
+   * Lo del último mes pagado, sólo si la plantilla lo usa: la tabla ya como párrafo
+   * (`tablaComoTexto`) y el mes en palabras. Sin mes pagado, vacíos.
+   */
+  ingresos?: { tabla: string; mes: string } | null;
   contrato?: { fechaInicio?: Date | null; fechaFin?: Date | null; jornada?: string | null; horario?: string | null } | null;
   /** Texto del turno vigente, si hay: «Diurna, de lunes a viernes de 08:00 a 17:00». */
   turno?: { jornada: string; horario: string } | null;
@@ -181,10 +209,20 @@ export function construirContexto(d: DatosContexto): Record<string, string> {
   const fem = esFemenino(e.genero);
   const nombre = [e.primerNombre, e.segundoNombre, e.primerApellido, e.segundoApellido].filter(Boolean).join(" ");
   const sexo = (e.genero ?? "").trim();
+  const condicion = (CONDICION[e.tipoContrato] ?? ["empleado", "empleada"])[fem ? 1 : 0];
+  // Ya salió si su fecha de salida llegó: una salida anunciada para más adelante sigue en presente.
+  const salio = !!e.fechaSalida && e.fechaSalida.getTime() <= d.hoy.getTime();
   return {
     "empleado.nombreCompleto": nombre,
     "empleado.tratamiento": fem ? "la señora" : "el señor",
     "empleado.identificadoA": fem ? "identificada" : "identificado",
+    "empleado.condicion": condicion,
+    "empleado.relacionLaboral": salio ? `laboró como ${condicion} para la empresa` : `es ${condicion} de la empresa`,
+    "empleado.periodoLaboral": salio
+      ? `desde el ${fechaLarga(e.fechaIngreso)} hasta el ${fechaLarga(e.fechaSalida!)}`
+      : `desde el ${fechaLarga(e.fechaIngreso)}`,
+    "empleado.fechaSalida": e.fechaSalida ? fechaLarga(e.fechaSalida) : "",
+    "empleado.delEmpleado": fem ? "de la empleada" : "del empleado",
     "empleado.identidad": e.identidad ?? "",
     "empleado.rtn": e.rtn ?? "",
     "empleado.codigo": e.codigo,
@@ -208,6 +246,8 @@ export function construirContexto(d: DatosContexto): Record<string, string> {
     "contrato.lugar": [e.sucursal, e.sucursalDireccion].filter(Boolean).join(", "),
     "contrato.formaPago": FORMA_PAGO[e.tipoPlanilla] ?? e.tipoPlanilla.toLowerCase(),
     "contrato.medioPago": e.cuentaBancaria?.trim() ? "depósito en la cuenta bancaria del trabajador" : "efectivo o cheque",
+    "ingresos.tabla": d.ingresos?.tabla ?? "",
+    "ingresos.mes": d.ingresos?.mes ?? "",
     "empresa.nombre": d.empresa.nombre,
     "empresa.rtn": d.empresa.rtn ?? "",
     "empresa.direccion": d.empresa.direccion ?? "",
@@ -273,8 +313,17 @@ export interface PlantillaBase {
   contenido: string;
 }
 
+/**
+ * Las constancias con el formato de Edbin (2026-12-03): «Por este medio se HACE CONSTAR que
+ * el señor … es empleado permanente de la empresa … desde el …, desempeñándose como
+ * Puesto – Sucursal»; la de ingresos sigue con la tabla Detalle | Mensual. A quien ya salió:
+ * «laboró como empleado permanente para la empresa … desde el … hasta el …».
+ */
+const PARRAFO_CONSTA =
+  "Por este medio se **HACE CONSTAR** que {{empleado.tratamiento}} **{{empleado.nombreCompleto}}** {{empleado.relacionLaboral}} **{{empresa.nombre}}** {{empleado.periodoLaboral}}, desempeñándose como {{empleado.puesto}} – {{empleado.sucursal}}.";
+
 const CIERRE_CONSTANCIA =
-  "Y para los fines que al interesado convengan, se extiende la presente en la ciudad de {{documento.ciudad}}, {{documento.fechaEnLetras}}.";
+  "Para los fines que al interesado convengan, se le extiende la presente en la ciudad de {{documento.ciudad}}, {{documento.fechaEnLetras}}.";
 
 /**
  * Modelos de partida. Su texto es un borrador razonable, no asesoría legal: el
@@ -284,25 +333,23 @@ const CIERRE_CONSTANCIA =
 export const PLANTILLAS_POR_OMISION: PlantillaBase[] = [
   {
     codigo: "CONSTANCIA_TRABAJO",
-    nombre: "Constancia de trabajo",
+    nombre: "Constancia de trabajo sin ingresos",
     tipo: "CONSTANCIA_TRABAJO",
     titulo: "Constancia de trabajo",
     autoservicio: true,
-    contenido: [
-      "{{destinatario}}:",
-      "Por medio de la presente, **{{empresa.nombre}}**, con RTN {{empresa.rtn}}, hace constar que {{empleado.tratamiento}} **{{empleado.nombreCompleto}}**, {{empleado.identificadoA}} con documento nacional de identificación número {{empleado.identidad}}, labora en esta empresa desde el {{empleado.fechaIngreso}}, desempeñando el cargo de **{{empleado.puesto}}** en el departamento de {{empleado.departamento}}, con contrato por {{empleado.tipoContrato}}.",
-      CIERRE_CONSTANCIA,
-    ].join("\n\n"),
+    contenido: ["{{destinatario}}:", PARRAFO_CONSTA, CIERRE_CONSTANCIA].join("\n\n"),
   },
   {
     codigo: "CONSTANCIA_SALARIO",
-    nombre: "Constancia de trabajo y salario",
+    nombre: "Constancia de trabajo con ingresos",
     tipo: "CONSTANCIA_SALARIO",
-    titulo: "Constancia de trabajo y salario",
+    titulo: "Constancia de trabajo e ingresos",
     autoservicio: true,
     contenido: [
       "{{destinatario}}:",
-      "Por medio de la presente, **{{empresa.nombre}}**, con RTN {{empresa.rtn}}, hace constar que {{empleado.tratamiento}} **{{empleado.nombreCompleto}}**, {{empleado.identificadoA}} con documento nacional de identificación número {{empleado.identidad}}, labora en esta empresa desde el {{empleado.fechaIngreso}}, desempeñando el cargo de **{{empleado.puesto}}**, con contrato por {{empleado.tipoContrato}}, y devenga un salario mensual ordinario de **{{empleado.salarioMensual}}** ({{empleado.salarioMensualLetras}}), sujeto a las deducciones de ley.",
+      PARRAFO_CONSTA,
+      "A continuación se detalla la información correspondiente a los ingresos {{empleado.delEmpleado}}:",
+      "{{ingresos.tabla}}",
       CIERRE_CONSTANCIA,
     ].join("\n\n"),
   },
@@ -325,3 +372,85 @@ export const PLANTILLAS_POR_OMISION: PlantillaBase[] = [
     ].join("\n\n"),
   },
 ];
+
+// ─── Modelos anteriores ───────────────────────────────────────────────────────
+
+const CIERRE_ANTERIOR =
+  "Y para los fines que al interesado convengan, se extiende la presente en la ciudad de {{documento.ciudad}}, {{documento.fechaEnLetras}}.";
+
+/** La primera del 2026-12-03, antes de «laboró… hasta el…»: sólo decía «es … desde el …». */
+const PARRAFO_CONSTA_1203 =
+  "Por este medio se **HACE CONSTAR** que {{empleado.tratamiento}} **{{empleado.nombreCompleto}}** es {{empleado.condicion}} de la empresa **{{empresa.nombre}}** desde el {{empleado.fechaIngreso}}, desempeñándose como {{empleado.puesto}} – {{empleado.sucursal}}.";
+
+/**
+ * Lo que sembraba la aplicación antes, por código. Una plantilla del sistema que nadie editó
+ * (su texto es todavía uno de éstos) se pasa sola al modelo vigente; una que alguien cambió
+ * se respeta tal cual.
+ */
+export const MODELOS_ANTERIORES: Record<string, Array<Pick<PlantillaBase, "nombre" | "titulo" | "contenido">>> = {
+  CONSTANCIA_TRABAJO: [
+    {
+      nombre: "Constancia de trabajo sin ingresos",
+      titulo: "Constancia de trabajo",
+      contenido: ["{{destinatario}}:", PARRAFO_CONSTA_1203, CIERRE_CONSTANCIA].join("\n\n"),
+    },
+    {
+      nombre: "Constancia de trabajo",
+      titulo: "Constancia de trabajo",
+      contenido: [
+        "{{destinatario}}:",
+        "Por medio de la presente, **{{empresa.nombre}}**, con RTN {{empresa.rtn}}, hace constar que {{empleado.tratamiento}} **{{empleado.nombreCompleto}}**, {{empleado.identificadoA}} con documento nacional de identificación número {{empleado.identidad}}, labora en esta empresa desde el {{empleado.fechaIngreso}}, desempeñando el cargo de **{{empleado.puesto}}** en el departamento de {{empleado.departamento}}, con contrato por {{empleado.tipoContrato}}.",
+        CIERRE_ANTERIOR,
+      ].join("\n\n"),
+    },
+  ],
+  CONSTANCIA_SALARIO: [
+    {
+      nombre: "Constancia de trabajo con ingresos",
+      titulo: "Constancia de trabajo e ingresos",
+      contenido: [
+        "{{destinatario}}:",
+        PARRAFO_CONSTA_1203,
+        "A continuación se detalla la información correspondiente a los ingresos {{empleado.delEmpleado}}:",
+        "{{ingresos.tabla}}",
+        CIERRE_CONSTANCIA,
+      ].join("\n\n"),
+    },
+    {
+      nombre: "Constancia de trabajo y salario",
+      titulo: "Constancia de trabajo y salario",
+      contenido: [
+        "{{destinatario}}:",
+        "Por medio de la presente, **{{empresa.nombre}}**, con RTN {{empresa.rtn}}, hace constar que {{empleado.tratamiento}} **{{empleado.nombreCompleto}}**, {{empleado.identificadoA}} con documento nacional de identificación número {{empleado.identidad}}, labora en esta empresa desde el {{empleado.fechaIngreso}}, desempeñando el cargo de **{{empleado.puesto}}**, con contrato por {{empleado.tipoContrato}}, y devenga un salario mensual ordinario de **{{empleado.salarioMensual}}** ({{empleado.salarioMensualLetras}}), sujeto a las deducciones de ley.",
+        CIERRE_ANTERIOR,
+      ].join("\n\n"),
+    },
+  ],
+};
+
+/** Sin retornos de carro: un texto guardado desde Windows trae \r\n (o \r\r\n) y es el mismo. */
+const normalizar = (t: string) => t.replace(/\r/g, "").trim();
+
+/**
+ * Qué cambiar de una plantilla del sistema para pasarla al modelo vigente, o null si no se
+ * toca (ya está al día, o alguien la editó). El nombre y el título sólo cambian si también
+ * siguen siendo los de antes.
+ */
+export function actualizacionDeModelo(
+  codigo: string,
+  actual: Pick<PlantillaBase, "nombre" | "titulo" | "contenido">,
+): Partial<Pick<PlantillaBase, "nombre" | "titulo" | "contenido">> | null {
+  const vigente = PLANTILLAS_POR_OMISION.find((p) => p.codigo === codigo);
+  const anterior = (MODELOS_ANTERIORES[codigo] ?? []).find((m) => normalizar(m.contenido) === normalizar(actual.contenido));
+  if (!vigente || !anterior) return null;
+  return {
+    contenido: vigente.contenido,
+    ...(actual.nombre === anterior.nombre ? { nombre: vigente.nombre } : {}),
+    ...(actual.titulo === anterior.titulo ? { titulo: vigente.titulo } : {}),
+  };
+}
+
+/** ¿El texto usa lo del último mes pagado? Sólo entonces se consultan las planillas. */
+export function usaIngresos(texto: string): boolean {
+  return /\{\{\s*ingresos\./.test(texto);
+}

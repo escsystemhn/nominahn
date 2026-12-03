@@ -46,7 +46,7 @@ interface Emitido {
   empleado: { id: string; codigo: string; primerNombre: string; segundoNombre: string | null; primerApellido: string; segundoApellido: string | null };
 }
 
-interface Vista { titulo: string; texto: string; faltantes: string[]; desconocidas: string[] }
+interface Vista { titulo: string; texto: string; faltantes: string[]; desconocidas: string[]; bloqueo?: string | null }
 
 type Tab = "emitir" | "historial" | "plantillas";
 
@@ -98,7 +98,7 @@ export default function DocumentosClient({ puedeEmitir, puedePlantillas, emplead
     <div className="space-y-6">
       <PageHeader
         title="Documentos"
-        description="Constancias de trabajo y salario, contratos y cartas con los datos del expediente. Cada documento emitido lleva folio y se puede volver a descargar idéntico."
+        description="Constancias de trabajo con y sin ingresos, contratos y cartas con los datos del expediente. Cada documento emitido lleva folio y se puede volver a descargar idéntico."
       >
         <nav className="-mb-5 flex gap-1" aria-label="Secciones de documentos">
           {tabs.map(([k, l]) => (
@@ -229,7 +229,7 @@ function Emitir({
           <button type="button" className="btn btn-secondary" onClick={() => void previsualizar()} disabled={!empleadoId || !plantillaSel || ocupado}>
             Vista previa
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void emitir()} disabled={!vista || ocupado || vista.desconocidas.length > 0}>
+          <button type="button" className="btn btn-primary" onClick={() => void emitir()} disabled={!vista || ocupado || vista.desconocidas.length > 0 || !!vista.bloqueo}>
             {ocupado && vista ? "Emitiendo…" : "Emitir y descargar"}
           </button>
         </div>
@@ -243,6 +243,11 @@ function Emitir({
           </div>
         ) : (
           <div className="space-y-3">
+            {vista.bloqueo && (
+              <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800" data-bloqueo>
+                {vista.bloqueo}
+              </p>
+            )}
             {vista.faltantes.length > 0 && (
               <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                 El expediente no tiene: {vista.faltantes.map(etiquetaVariable).join(", ")}. Quedan como línea para llenar a mano, o complete el expediente y vuelva a generar la vista previa.
@@ -552,6 +557,7 @@ function Plantillas({
           {vista && (
             <div className="space-y-2">
               {vista.desconocidas.length > 0 && <p className="text-sm text-red-700">Variables que no existen: {vista.desconocidas.join(", ")}</p>}
+              {vista.bloqueo && <p className="text-sm text-red-700">{vista.bloqueo}</p>}
               {vista.faltantes.length > 0 && <p className="text-sm text-amber-800">Sin dato para este empleado: {vista.faltantes.map(etiquetaVariable).join(", ")}</p>}
               <TextoDocumento titulo={vista.titulo} texto={vista.texto} />
             </div>
