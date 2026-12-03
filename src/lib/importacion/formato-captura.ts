@@ -15,6 +15,11 @@
  * columnas con las horas extra del período al 25, 50, 75 y 100 %, en horas
  * (`lib/payroll/horas-extra-periodo.ts`), con «(HE-25)» debajo del encabezado.
  *
+ * Con la de días trabajados (2026-12-02, mientras no hay reloj), lleva primero una columna
+ * con los días que trabajó cada quien en el período, con «(DIAS)» debajo
+ * (`lib/payroll/dias-trabajados.ts`). Y con el RAP en manual, la columna «Retención RAP»
+ * va después de la del ISR.
+ *
  * Se importa por el mismo camino que cualquier archivo de montos del período
  * (`validarMontos`): el título se salta, los encabezados en dos filas se unen, las
  * filas de departamento no traen montos y las de total se ignoran.
@@ -22,12 +27,13 @@
 
 import ExcelJS from "exceljs";
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { CODIGO_ISR_FIJO } from "@/lib/payroll/deducciones";
+import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
 import { etiquetaPeriodo, frasePeriodo, periodoQueContiene, rangoPeriodo, ETIQUETA_TIPO_PLANILLA, nombreArchivoPeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
 import { HOJA_PERIODOS } from "./xlsx";
 import type { Money } from "@/lib/payroll/money";
-import type { TipoColumna } from "./montos-periodo";
+import { NOTA_RAP_MANUAL, notasDias, type TipoColumna } from "./montos-periodo";
 import { HORAS_MAXIMAS_PERIODO, RECARGOS, type ClaveRecargo } from "@/lib/payroll/horas-extra-periodo";
+import { CODIGO_DIAS, diasDelTipo } from "@/lib/payroll/dias-trabajados";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -45,6 +51,7 @@ const ABREVIAR: Record<string, string> = {
  */
 export function encabezadoDosLineas(t: Pick<TipoColumna, "codigo" | "nombre">): [string, string] {
   if (t.codigo === CODIGO_ISR_FIJO) return ["Retención", "en la Fuente"];
+  if (t.codigo === CODIGO_RAP_FIJO) return ["Retención", "RAP"];
   const [primera, ...resto] = t.nombre.trim().split(/\s+/);
   const arriba = ABREVIAR[primera.toLowerCase()] ?? primera;
   return resto.length ? [arriba, resto.join(" ")] : [arriba, ""];
@@ -58,17 +65,20 @@ export interface FormatoGuardado {
   ocultas: string[];
   /** Lleva las horas extra del período (25, 50, 75 y 100 %) antes de las deducciones. */
   horasExtra?: boolean;
+  /** Lleva los días trabajados, primero. Sin guardar, sí (pedido de Edbin, 2026-12-02). */
+  diasTrabajados?: boolean;
 }
 
 export const CLAVE_FORMATO = "DEDUCCIONES_FORMATO_CAPTURA";
 
-/** Orden por omisión: el ISR (si va), cooperativas, préstamos, descuentos autorizados, adelantos, AFP y el resto. */
+/** Orden por omisión: el ISR y el RAP (si van), cooperativas, préstamos, descuentos autorizados, adelantos, AFP y el resto. */
 const ORDEN_CATEGORIA = ["IMPUESTO", "COOPERATIVA", "PRESTAMO", "VOLUNTARIA", "ADELANTO", "AFP", "OTRO", "PENSION_ALIMENTICIA", "EMBARGO"];
 
+const lugar = (t: TipoColumna) =>
+  t.codigo === CODIGO_ISR_FIJO ? -2 : t.codigo === CODIGO_RAP_FIJO ? -1 : ORDEN_CATEGORIA.indexOf(t.categoria ?? "OTRO");
+
 function ordenPorOmision(a: TipoColumna, b: TipoColumna): number {
-  const ca = a.codigo === CODIGO_ISR_FIJO ? -1 : ORDEN_CATEGORIA.indexOf(a.categoria ?? "OTRO");
-  const cb = b.codigo === CODIGO_ISR_FIJO ? -1 : ORDEN_CATEGORIA.indexOf(b.categoria ?? "OTRO");
-  return ca - cb || a.nombre.localeCompare(b.nombre, "es");
+  return lugar(a) - lugar(b) || a.nombre.localeCompare(b.nombre, "es");
 }
 
 /**
@@ -95,7 +105,7 @@ export async function leerFormatoGuardado(db: Db): Promise<FormatoGuardado | nul
   try {
     const v = JSON.parse(fila.valor) as Partial<FormatoGuardado>;
     const lista = (x: unknown) => (Array.isArray(x) ? x.filter((c): c is string => typeof c === "string") : []);
-    return { columnas: lista(v.columnas), ocultas: lista(v.ocultas), horasExtra: v.horasExtra === true };
+    return { columnas: lista(v.columnas), ocultas: lista(v.ocultas), horasExtra: v.horasExtra === true, diasTrabajados: v.diasTrabajados !== false };
   } catch {
     return null;
   }
@@ -140,6 +150,8 @@ export interface DatosFormato {
    * esto, el formato no lleva esas columnas.
    */
   horas?: ((empleadoId: string, recargo: ClaveRecargo) => number | null) | null;
+  /** Con los días trabajados: los de hoy de cada empleado (null, vacía). Sin esto, no lleva la columna. */
+  dias?: ((empleadoId: string) => number | null) | null;
 }
 
 /** «Pagsa SPS / Ñ» → «Pagsa-SPS-N»: para el nombre del archivo, sin tildes ni espacios. */
@@ -213,9 +225,13 @@ function nuevoLibro(): ExcelJS.Workbook {
   return libro;
 }
 
-const indicacion = (conHoras: boolean) => conHoras
-  ? "Escriba sólo cantidades: las horas extra en horas y las deducciones en Lempiras. El código del empleado es la referencia. Celda vacía: no cambia nada; 0: nada en este período."
+const indicacion = (conHoras: boolean, conDias: boolean) => conHoras || conDias
+  ? `Escriba sólo cantidades: ${[conDias && "los días trabajados en días", conHoras && "las horas extra en horas"].filter(Boolean).join(", ")} y las deducciones en Lempiras. El código del empleado es la referencia. Celda vacía: no cambia nada; 0: nada en este período.`
   : "Escriba sólo los montos. El código del empleado es la referencia. Celda vacía: no cambia nada; 0: no se cobra en este período.";
+
+/** «Días trabajados, horas extra y deducciones». */
+const queLleva = (conHoras: boolean, conDias: boolean) =>
+  conDias ? (conHoras ? "Días trabajados, horas extra y deducciones" : "Días trabajados y deducciones") : conHoras ? "Horas extra y deducciones" : "Deducciones";
 
 function agregarInstrucciones(libro: ExcelJS.Workbook, notas: readonly string[]): void {
   const ayuda = libro.addWorksheet("Instrucciones");
@@ -231,14 +247,16 @@ export async function construirFormato(d: DatosFormato): Promise<Uint8Array> {
     titulos: [
       d.grupo.toLocaleUpperCase("es-HN"),
       `${d.etiquetaSucursal}: ${d.sucursal}`,
-      `${d.horas ? "Horas extra y deducciones" : "Deducciones"} ${frasePeriodo(d.periodo, "de")}, ${rangoPeriodo(d.periodo.desde, d.periodo.hasta)} (planilla ${ETIQUETA_TIPO_PLANILLA[d.periodo.tipo].toLowerCase()})`,
-      indicacion(!!d.horas),
+      `${queLleva(!!d.horas, !!d.dias)} ${frasePeriodo(d.periodo, "de")}, ${rangoPeriodo(d.periodo.desde, d.periodo.hasta)} (planilla ${ETIQUETA_TIPO_PLANILLA[d.periodo.tipo].toLowerCase()})`,
+      indicacion(!!d.horas, !!d.dias),
     ],
     secciones: [{ nombre: d.sucursal, departamentos: d.departamentos }],
     porGrupo: null,
     columnas: d.columnas,
     monto: d.monto,
     horas: d.horas ?? null,
+    dias: d.dias ?? null,
+    diasTope: diasDelTipo(d.periodo.tipo),
   });
   agregarInstrucciones(libro, notasFormato(d));
   return new Uint8Array(await libro.xlsx.writeBuffer());
@@ -265,6 +283,8 @@ export interface HojaGrupo {
   monto: DatosFormato["monto"];
   /** Las horas de hoy de cada recargo; sólo se usa si el libro lleva horas extra. */
   horas?: DatosFormato["horas"];
+  /** Los días de hoy de cada empleado; sólo se usa si el libro lleva días trabajados. */
+  dias?: DatosFormato["dias"];
 }
 
 export interface DatosFormatoGrupo {
@@ -274,6 +294,8 @@ export interface DatosFormatoGrupo {
   columnas: TipoColumna[];
   /** Lleva las horas extra 25/50/75/100 % antes de las deducciones, en todas las hojas. */
   conHoras: boolean;
+  /** Lleva los días trabajados primero, en todas las hojas. */
+  conDias?: boolean;
   /** Ya sin las frecuencias sin empleados. */
   hojas: HojaGrupo[];
 }
@@ -286,14 +308,16 @@ export async function construirFormatoGrupo(d: DatosFormatoGrupo): Promise<Uint8
       titulos: [
         d.grupo.toLocaleUpperCase("es-HN"),
         `Planilla ${ETIQUETA_TIPO_PLANILLA[h.periodo.tipo].toLowerCase()}: ${etiquetaPeriodo(h.periodo)}, ${rangoPeriodo(h.periodo.desde, h.periodo.hasta)}`,
-        `${d.conHoras ? "Horas extra y deducciones" : "Deducciones"} por ${d.etiquetaSucursal.toLowerCase()}, una debajo de otra.`,
-        indicacion(d.conHoras),
+        `${queLleva(d.conHoras, !!d.conDias)} por ${d.etiquetaSucursal.toLowerCase()}, una debajo de otra.`,
+        indicacion(d.conHoras, !!d.conDias),
       ],
       secciones: h.secciones,
       porGrupo: { grupo: d.grupo, etiquetaSucursal: d.etiquetaSucursal },
       columnas: d.columnas,
       monto: h.monto,
       horas: d.conHoras ? (h.horas ?? (() => null)) : null,
+      dias: d.conDias ? (h.dias ?? (() => null)) : null,
+      diasTope: diasDelTipo(h.periodo.tipo),
     });
   }
   agregarInstrucciones(libro, notasFormatoGrupo(d));
@@ -316,13 +340,25 @@ interface HojaAEscribir {
   columnas: TipoColumna[];
   monto: DatosFormato["monto"];
   horas: DatosFormato["horas"] | null;
+  dias: DatosFormato["dias"] | null;
+  /** Lo más que se puede escribir en días: 30, 15 o 7. */
+  diasTope: number;
 }
+
+/** Los días, en otro tono que las horas extra y que los Lempiras. */
+const CABECERA_DIAS = "FFE3EEDC";
+const CELDA_DIAS = "FFF6FAF3";
 
 async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<void> {
   const recargos = h.horas ? RECARGOS : [];
-  /** Primera columna de deducción: después del código, el nombre y, si van, las horas extra. */
-  const DED = FIJAS + recargos.length + 1;
-  const ultima = FIJAS + recargos.length + h.columnas.length;
+  /** Los días trabajados, si van: justo después del nombre. */
+  const conDias = !!h.dias;
+  const DIAS = FIJAS + 1;
+  /** Primera columna de horas extra: después del código, el nombre y, si van, los días. */
+  const HE = FIJAS + (conDias ? 1 : 0) + 1;
+  /** Primera columna de deducción: después de los días y las horas extra, si van. */
+  const DED = HE + recargos.length;
+  const ultima = DED - 1 + h.columnas.length;
   const hoja = libro.addWorksheet(h.nombre, {
     views: [{ state: "frozen", xSplit: FIJAS, ySplit: TITULO + 2, showGridLines: false }],
     pageSetup: {
@@ -334,7 +370,8 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
   });
   hoja.getColumn(1).width = 11;
   hoja.getColumn(2).width = 40;
-  recargos.forEach((_, k) => { hoja.getColumn(FIJAS + 1 + k).width = 11; });
+  if (conDias) hoja.getColumn(DIAS).width = 11;
+  recargos.forEach((_, k) => { hoja.getColumn(HE + k).width = 11; });
   // Cada columna del ancho de su nombre (entre 13 y 22): así el código cabe debajo, en la tercera línea.
   h.columnas.forEach((t, i) => {
     const largo = Math.max(...encabezadoDosLineas(t).map((l) => l.length), t.codigo.length * 0.75);
@@ -370,9 +407,18 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
   };
   encabezado(1, "Código", "Empl.");
   encabezado(2, "Nombre del", "Empleado");
-  // Las horas extra primero: «Horas extra» arriba, el recargo abajo y su código, chico.
+  // Los días primero: «Días» arriba, «trabajados» abajo y su código, chico.
+  if (conDias) {
+    encabezado(DIAS, "Días", {
+      richText: [
+        { text: "trabajados\n", font: { bold: true, size: 10, color: { argb: TINTA } } },
+        { text: `(${CODIGO_DIAS})`, font: { size: 7, color: { argb: "FF7B8A93" } } },
+      ],
+    }, CABECERA_DIAS);
+  }
+  // Luego las horas extra: «Horas extra» arriba, el recargo abajo y su código, chico.
   recargos.forEach((rc, k) => {
-    encabezado(FIJAS + 1 + k, "Horas extra", {
+    encabezado(HE + k, "Horas extra", {
       richText: [
         { text: `${rc.porcentaje} %\n`, font: { bold: true, size: 10, color: { argb: TINTA } } },
         { text: `(${rc.codigo})`, font: { size: 7, color: { argb: "FF7B8A93" } } },
@@ -398,7 +444,8 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
       celda.font = { bold: true, color: { argb: TINTA } };
       if (estilo.fill) celda.fill = estilo.fill;
       if (estilo.border) celda.border = estilo.border;
-      if (c > FIJAS) {
+      // Los días no se suman: un total de días de varias personas no dice nada.
+      if (c > FIJAS && !(conDias && c === DIAS)) {
         celda.value = { formula: `SUBTOTAL(9,${letra(c)}${desde}:${letra(c)}${fila - 1})` };
         celda.numFmt = MONTO;
       }
@@ -434,8 +481,21 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: GRIS } };
         }
         fila.getCell(1).alignment = { horizontal: "center" };
+        if (conDias) {
+          const celda = fila.getCell(DIAS);
+          celda.value = h.dias?.(e.id) ?? null;
+          celda.numFmt = HORAS;
+          celda.border = BORDES;
+          celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: CELDA_DIAS } };
+          celda.protection = { locked: false };
+          celda.dataValidation = {
+            type: "decimal", operator: "between", allowBlank: true, formulae: [0, h.diasTope],
+            showErrorMessage: true, errorStyle: "stop", errorTitle: "Días no válidos",
+            error: `Escriba los días trabajados en el período, de 0 a ${h.diasTope} (medio día: 0.5). Vacía, no cambia nada.`,
+          };
+        }
         recargos.forEach((rc, k) => {
-          const celda = fila.getCell(FIJAS + 1 + k);
+          const celda = fila.getCell(HE + k);
           const horas = h.horas?.(e.id, rc.clave) ?? null;
           celda.value = horas ? horas : null;
           celda.numFmt = HORAS;
@@ -513,27 +573,29 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
   });
 }
 
-export function notasFormato(d: Pick<DatosFormato, "periodo" | "sucursal" | "columnas" | "horas">): string[] {
+export function notasFormato(d: Pick<DatosFormato, "periodo" | "sucursal" | "columnas" | "horas" | "dias">): string[] {
   return [
-    `Deducciones de ${d.sucursal} ${frasePeriodo(d.periodo, "de")}, ${rangoPeriodo(d.periodo.desde, d.periodo.hasta)}.`,
-    "Escriba los montos en la hoja Deducciones y súbala en Deducciones → Importar → Montos del período, eligiendo el mismo período. Antes de aplicar verá qué cambia.",
-    ...notasComunes(d.columnas, !!d.horas, false),
+    `${queLleva(!!d.horas, !!d.dias)} de ${d.sucursal} ${frasePeriodo(d.periodo, "de")}, ${rangoPeriodo(d.periodo.desde, d.periodo.hasta)}.`,
+    "Escriba las cantidades en la hoja Deducciones y súbala en Deducciones → Importar → Montos del período, eligiendo el mismo período. Antes de aplicar verá qué cambia.",
+    ...notasComunes(d.columnas, !!d.horas, false, d.dias ? d.periodo.tipo : null),
   ];
 }
 
-export function notasFormatoGrupo(d: Pick<DatosFormatoGrupo, "grupo" | "columnas" | "conHoras" | "hojas">): string[] {
+export function notasFormatoGrupo(d: Pick<DatosFormatoGrupo, "grupo" | "columnas" | "conHoras" | "conDias" | "hojas">): string[] {
   const hojas = d.hojas.map((h) => `«${ETIQUETA_TIPO_PLANILLA[h.periodo.tipo]}», ${frasePeriodo(h.periodo, "de").replace(/^(del|de la) /, "")} (${rangoPeriodo(h.periodo.desde, h.periodo.hasta)})`);
   return [
-    `${d.conHoras ? "Horas extra y deducciones" : "Deducciones"} del grupo ${d.grupo}, una hoja por tipo de planilla: ${hojas.join("; ")}.`,
+    `${queLleva(d.conHoras, !!d.conDias)} del grupo ${d.grupo}, una hoja por tipo de planilla: ${hojas.join("; ")}.`,
     "En cada hoja van las sucursales del grupo una debajo de otra, cada una con sus departamentos, su total y, al final, el total del grupo.",
     "Escriba las cantidades y suba el libro COMPLETO en Deducciones → Importar → Montos del período. Cada hoja se aplica a su propio período: el período que elija al subirlo no se usa. Antes de aplicar verá qué cambia en cada hoja.",
     "No cambie el nombre de las hojas ni las borre: con el nombre se sabe a qué período va cada una.",
-    ...notasComunes(d.columnas, d.conHoras, true),
+    // La nota de los días lleva el tope de la primera hoja; el de cada una lo dice su validación.
+    ...notasComunes(d.columnas, d.conHoras, true, d.conDias ? (d.hojas[0]?.periodo.tipo ?? "QUINCENAL") : null),
   ];
 }
 
-function notasComunes(columnas: readonly TipoColumna[], conHoras: boolean, porGrupo: boolean): string[] {
+function notasComunes(columnas: readonly TipoColumna[], conHoras: boolean, porGrupo: boolean, dias: PeriodoPlanilla["tipo"] | null): string[] {
   const conIsr = columnas.some((t) => t.codigo === CODIGO_ISR_FIJO);
+  const conRap = columnas.some((t) => t.codigo === CODIGO_RAP_FIJO);
   const deHoras = conHoras
     ? [
         "Las cuatro columnas «Horas extra» van antes de las deducciones y se escriben en HORAS, no en Lempiras: al 25 % (diurnas), 50 % (de noche en una jornada diurna o mixta), 75 % (prolongación de la jornada nocturna) y 100 % (en feriado o día de descanso). La planilla las paga con el salario por hora de cada quien.",
@@ -545,12 +607,16 @@ function notasComunes(columnas: readonly TipoColumna[], conHoras: boolean, porGr
     "Celda vacía: no cambia nada. 0 (se ve como «-»): no se cobra ese descuento en este período, aunque sea de cada planilla. Otro monto: reemplaza sólo en este período lo de cada planilla.",
     "Las cuotas de préstamos y los descuentos a plazo ya vienen sumados en la celda y siguen su curso: el monto no puede ser menor que ellos.",
     ...deHoras,
+    ...(dias ? notasDias(dias) : []),
     porGrupo
       ? "Las filas con el nombre de la sucursal, las «Depto.» y las «Total» no se importan. Los totales se calculan solos."
       : "Las filas «Depto.» y «Total» no se importan. Los totales se calculan solos.",
     "Un empleado que no aparece se registra primero en el sistema; luego vuelva a descargar el formato.",
     "Debajo de cada encabezado va el código del tipo de deducción, entre paréntesis: con él se reconoce la columna aunque el tipo cambie de nombre. No lo borre.",
-    "Las deducciones de ley (IHSS, RAP, INFOP, impuesto vecinal) no van aquí: las calcula la planilla.",
+    conRap
+      ? "Las demás deducciones de ley (IHSS, INFOP, impuesto vecinal) no van aquí: las calcula la planilla."
+      : "Las deducciones de ley (IHSS, RAP, INFOP, impuesto vecinal) no van aquí: las calcula la planilla.",
     ...(conIsr ? ["«Retención en la Fuente»: el ISR está en manual (Parámetros de ley), así que la planilla retiene lo que diga esta columna en vez de calcularlo."] : []),
+    ...(conRap ? [NOTA_RAP_MANUAL] : []),
   ];
 }

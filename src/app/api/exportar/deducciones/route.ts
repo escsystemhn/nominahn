@@ -33,7 +33,9 @@ import {
   estadosDelPeriodo,
   notasMatriz,
 } from "@/lib/importacion/montos-periodo";
-import { CODIGO_ISR_FIJO } from "@/lib/payroll/deducciones";
+import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
+import { diasPorOmision } from "@/lib/payroll/dias-trabajados";
+import { cargarDiasFijados } from "@/lib/payroll/horas-extra-periodo-bd";
 import { ESTADOS_QUE_COBRAN } from "@/lib/payroll/elegibles";
 import {
   TIPOS_PLANILLA,
@@ -81,7 +83,7 @@ async function responderMatriz(
         where,
         select: {
           id: true, codigo: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
-          departamento: { select: { nombre: true } },
+          departamento: { select: { nombre: true } }, fechaIngreso: true, fechaSalida: true,
         },
         orderBy: ORDEN,
         take: MAX_EMPLEADOS + 1,
@@ -93,16 +95,20 @@ async function responderMatriz(
   }
 
   const ids = empleados.map((e) => e.id);
-  const [deducciones, baseRap] = await Promise.all([
+  const [deducciones, baseRap, diasFijados] = await Promise.all([
     cargarDeduccionesDelPeriodo(prisma, ids, tipos.map((t) => t.id), periodo),
     // Con el RAP a mes vencido, la columna de la base del mes.
     cargarContextoBaseRap(prisma, ids, periodo),
+    // Los días trabajados escritos para el período; sin ellos, los días con derecho a salario.
+    cargarDiasFijados(prisma, ids, periodo.desde, periodo.hasta),
   ]);
+  const porId = new Map(empleados.map((e) => [e.id, e]));
   const { columnas, filas } = armarMatriz(
     empleados.map((e) => ({ id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), departamento: e.departamento.nombre })),
     tipos,
     estadosDelPeriodo(deducciones, periodo),
-    baseRap
+    baseRap,
+    { tipo: periodo.tipo, valor: (id) => diasFijados.get(id) ?? diasPorOmision(porId.get(id)!, periodo) }
   );
 
   const { ip, userAgent } = getClientInfo(req);
@@ -127,7 +133,7 @@ async function responderMatriz(
 
   const archivo = filas.length ? nombreArchivoPeriodo(periodo) : `plantilla_${nombreArchivoPeriodo(periodo)}`;
   if (salida.excel) {
-    const xlsx = await plantillaXlsx(columnas, filas, { notas: notasMatriz(periodo, baseRap, tipos.some((t) => t.codigo === CODIGO_ISR_FIJO)), fijarColumnas: 2 });
+    const xlsx = await plantillaXlsx(columnas, filas, { notas: notasMatriz(periodo, baseRap, tipos.some((t) => t.codigo === CODIGO_ISR_FIJO), tipos.some((t) => t.codigo === CODIGO_RAP_FIJO), true), fijarColumnas: 2 });
     return new NextResponse(new Uint8Array(xlsx), { headers: cabecerasXlsx(`${archivo}.xlsx`) });
   }
   return new NextResponse(generarCsv(etiquetas(columnas), filas, salida.delimitador), { headers: cabecerasDescarga(`${archivo}.csv`) });

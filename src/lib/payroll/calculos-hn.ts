@@ -937,6 +937,12 @@ export interface EntradaCalculoPlanilla {
    * mes en curso.
    */
   rapMesVencido?: { base: MoneyInput } | null;
+  /**
+   * Retención del RAP del trabajador en el PERÍODO ya decidida (RAP en manual,
+   * `rap-manual-bd.ts`). Si viene, reemplaza sólo a la del trabajador: lo patronal y la
+   * Reserva Laboral se calculan igual. Una ficha que no cotiza al RAP no retiene nada.
+   */
+  rapDelPeriodo?: MoneyInput | null;
 }
 
 /**
@@ -1119,7 +1125,9 @@ export function calcularPlanilla(
 
   // Proporcionar al período de pago
   const ihssEmp = redondear(ihss.empleado.times(factorIhss));
-  const rapEmp = aMesVencido ? aMesVencido.empleado : redondear(rap.empleado.times(factorRap));
+  const rapEmp = entrada.rapDelPeriodo !== undefined && entrada.rapDelPeriodo !== null
+    ? (cotizaRap ? redondear(entrada.rapDelPeriodo) : CERO)
+    : aMesVencido ? aMesVencido.empleado : redondear(rap.empleado.times(factorRap));
   // La AFP NO se prorratea: ya viene como importe del período.
   const afpEmp = afpPeriodo;
   const isrProp = entrada.isrDelPeriodo !== undefined && entrada.isrDelPeriodo !== null

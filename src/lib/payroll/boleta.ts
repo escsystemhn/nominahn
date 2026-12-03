@@ -15,6 +15,7 @@ import type { DatosBoleta } from "./comprobante";
 import { columnasDeDeducciones, deduccionesPorNombre } from "./deducciones-de-linea";
 import { montoALetras } from "@/lib/documentos/numero-letras";
 import { formatCurrency, formatDate, formatDateTime, nombreCompleto } from "@/lib/utils";
+import { describirComisiones } from "./planilla-comisiones";
 
 /** Campos de PlanillaDetalle que necesita la boleta. */
 export interface DetalleBoleta {
@@ -22,6 +23,8 @@ export interface DetalleBoleta {
   montoHorasExtra: MoneyInput;
   bonificaciones: MoneyInput;
   otrosIngresos: MoneyInput;
+  /** Lo de la planilla de comisiones. Opcional: las líneas de antes no lo traen. */
+  comisiones?: MoneyInput | null;
   ihssEmpleado: MoneyInput;
   ivmEmpleado: MoneyInput;
   rapEmpleado: MoneyInput;
@@ -81,7 +84,11 @@ export interface ContextoBoleta {
     salarioBase?: MoneyInput | null;
     historialSalarios?: Array<{ fechaCambio: Date; salarioAnterior: MoneyInput }>;
   };
-  planilla: { tipo: string; fechaInicio: Date; fechaFin: Date; fechaPago?: Date | null; estado?: string };
+  planilla: {
+    tipo: string; fechaInicio: Date; fechaFin: Date; fechaPago?: Date | null; estado?: string;
+    /** «COMISIONES»: comprobante de la planilla de comisiones, con el mes de las ventas. */
+    clase?: string; mesVentas?: Date | null;
+  };
   /** La de la línea de planilla: un período cerrado no cambia si la persona se traslada. */
   ubicacion?: UbicacionBoleta;
   /**
@@ -220,6 +227,8 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
   const sucursalVisible = sucursal && !igual(sucursal.nombre, ctx.empresa.nombre) && !igual(sucursal.nombre, entidad.nombre) ? sucursal.nombre : null;
   const divisionNombre = ctx.ubicacion?.division?.nombre ?? null;
   const division = divisionNombre && !igual(divisionNombre, entidad.nombre) ? divisionNombre : null;
+  // La de comisiones no paga días ni sueldo: el período es el mes de las ventas.
+  const deComisiones = ctx.planilla.clase === "COMISIONES";
 
   return {
     estado: ctx.planilla.estado,
@@ -236,18 +245,23 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
     nombreEmpleado: nombreCompleto(ctx.empleado),
     codigoEmpleado: ctx.empleado.codigo,
     identidad: ctx.empleado.identidad ?? "—",
-    periodo: `${formatDate(ctx.planilla.fechaInicio)} al ${formatDate(ctx.planilla.fechaFin)}`,
-    tipoPlanilla: TIPO_PLANILLA[ctx.planilla.tipo] ?? ctx.planilla.tipo,
+    periodo: deComisiones
+      ? describirComisiones({ fechaInicio: ctx.planilla.fechaInicio, mesVentas: ctx.planilla.mesVentas ?? null })
+      : `${formatDate(ctx.planilla.fechaInicio)} al ${formatDate(ctx.planilla.fechaFin)}`,
+    tipoPlanilla: deComisiones ? "Planilla de comisiones" : TIPO_PLANILLA[ctx.planilla.tipo] ?? ctx.planilla.tipo,
+    comisiones: deComisiones,
     fechaPago: ctx.planilla.fechaPago ? formatDate(ctx.planilla.fechaPago) : null,
-    diasTrabajados: cantidad(detalle.diasTrabajados),
+    // Vacío no se imprime (ver `filasDelTrabajador`).
+    diasTrabajados: deComisiones ? "" : cantidad(detalle.diasTrabajados),
     horasExtra: cantidad(detalle.horasExtra),
-    salarioMensual: ((s) => (s ? formatCurrency(s) : null))(sueldoMensualAlPeriodo(ctx.empleado, ctx.planilla.fechaFin)),
+    salarioMensual: deComisiones ? null : ((s) => (s ? formatCurrency(s) : null))(sueldoMensualAlPeriodo(ctx.empleado, ctx.planilla.fechaFin)),
 
     ingresos: [
       ...linea("Salario base", detalle.salarioBase),
       ...linea("Horas extraordinarias", detalle.montoHorasExtra),
       ...linea("Bonificaciones", detalle.bonificaciones),
       ...linea("Otros ingresos", detalle.otrosIngresos),
+      ...linea("Comisiones", detalle.comisiones ?? 0),
     ],
 
     // Como las columnas de la planilla (pedido de Edbin, 2026-11-24): las de ley, luego cada

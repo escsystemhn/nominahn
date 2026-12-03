@@ -60,7 +60,7 @@ export async function periodosSinGenerar(
     const anterior = periodoAnterior(actual);
     const buscar = (p: PeriodoPlanilla) => faltantesDelPeriodo(db, { tipo: tipo as TipoPlanilla, desde: fecha(p.desde), hasta: fecha(p.hasta) }, usuario, { conDivisiones });
     const [usadoAntes, ra, rc] = await Promise.all([
-      db.planilla.count({ where: { AND: [{ tipo: tipo as TipoPlanilla, fechaFin: { lt: fecha(anterior.desde) }, estado: { not: "ANULADA" } }, filtroPlanillas(usuario)] } }),
+      db.planilla.count({ where: { AND: [{ tipo: tipo as TipoPlanilla, clase: "ORDINARIA", fechaFin: { lt: fecha(anterior.desde) }, estado: { not: "ANULADA" } }, filtroPlanillas(usuario)] } }),
       buscar(anterior),
       buscar(actual),
     ]);

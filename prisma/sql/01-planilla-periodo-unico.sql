@@ -2,7 +2,9 @@
 -- Unicidad del período de planilla
 --
 -- Impide emitir dos planillas para el mismo (empresa, sucursal, división,
--- departamento, tipo, período) y con ello el doble pago. Es la red de seguridad
+-- departamento, tipo, clase, período) y con ello el doble pago. La clase
+-- (ORDINARIA o COMISIONES, 2026-12-02) separa la planilla de comisiones del mes
+-- de la mensual ordinaria de la misma unidad: pagan cosas distintas. Es la red de seguridad
 -- de la verificación que hace la aplicación: protege también contra escrituras
 -- concurrentes y contra cualquier cliente que escriba directo en la base.
 --
@@ -39,10 +41,10 @@ BEGIN
            E'\n')
     INTO duplicados
   FROM (
-    SELECT "empresaId", "sucursalId", "divisionId", "departamentoId", "tipo", "fechaInicio", "fechaFin", count(*) AS n
+    SELECT "empresaId", "sucursalId", "divisionId", "departamentoId", "tipo", "clase", "fechaInicio", "fechaFin", count(*) AS n
     FROM "Planilla"
     WHERE "estado" <> 'ANULADA'
-    GROUP BY "empresaId", "sucursalId", "divisionId", "departamentoId", "tipo", "fechaInicio", "fechaFin"
+    GROUP BY "empresaId", "sucursalId", "divisionId", "departamentoId", "tipo", "clase", "fechaInicio", "fechaFin"
     HAVING count(*) > 1
   ) d;
 
@@ -64,6 +66,7 @@ CREATE UNIQUE INDEX "Planilla_periodo_vigente_key"
     COALESCE("divisionId", ''),
     COALESCE("departamentoId", ''),
     "tipo",
+    "clase",
     "fechaInicio",
     "fechaFin"
   )

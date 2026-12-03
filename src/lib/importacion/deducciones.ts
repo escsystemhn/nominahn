@@ -117,7 +117,7 @@ export async function cargarCatalogos(db: PrismaClient): Promise<CatalogosDeducc
     // esa fecha, o llega tarde o es un error de tecleo. En ambos casos conviene
     // que quien importa lo vea antes de confirmar.
     db.planillaDetalle.findMany({
-      where: { planilla: { estado: { in: ["APROBADA", "PAGADA"] } } },
+      where: { planilla: { clase: "ORDINARIA", estado: { in: ["APROBADA", "PAGADA"] } } },
       select: { empleadoId: true, planilla: { select: { fechaFin: true } } },
     }),
   ]);

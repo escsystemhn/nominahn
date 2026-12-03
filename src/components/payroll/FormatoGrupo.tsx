@@ -22,6 +22,8 @@ interface Opciones {
   grupos: Grupo[];
   columnas: ColumnaFormato[];
   horasExtra: boolean;
+  /** Lo recordado: si el formato lleva los días trabajados. */
+  diasTrabajados?: boolean;
   puedeRecordar: boolean;
 }
 
@@ -45,6 +47,7 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
   const [columnas, setColumnas] = useState<ColumnaFormato[]>([]);
   const [conMontos, setConMontos] = useState(true);
   const [horasExtra, setHorasExtra] = useState(false);
+  const [diasTrabajados, setDiasTrabajados] = useState(true);
   const [recordar, setRecordar] = useState(true);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +64,7 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
         setOpciones(o);
         setColumnas(o.columnas);
         setHorasExtra(!!o.horasExtra);
+        setDiasTrabajados(o.diasTrabajados !== false);
         setGrupoId(o.grupos[0]?.id ?? "");
       } catch (e) {
         if (vivo) setError(e instanceof Error ? e.message : "No se pudieron cargar los grupos.");
@@ -78,7 +82,7 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
   const elegidas = hojas.filter((h) => frecuencias.has(h.tipo) && h.empleados > 0);
   const empleados = elegidas.reduce((n, h) => n + h.empleados, 0);
   const incluidas = columnas.filter((c) => c.incluida);
-  const puede = !!grupo && elegidas.length > 0 && (incluidas.length > 0 || horasExtra);
+  const puede = !!grupo && elegidas.length > 0 && (incluidas.length > 0 || horasExtra || diasTrabajados);
   const hoy = new Date().getFullYear();
   const anios = [hoy - 2, hoy - 1, hoy, hoy + 1].filter((a, i, l) => l.indexOf(a) === i);
   if (!anios.includes(anio)) anios.unshift(anio);
@@ -101,7 +105,7 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
           grupoId: grupo.id, mes: aaaamm, quincena,
           frecuencias: elegidas.map((h) => h.tipo),
           columnas: incluidas.map((c) => c.codigo),
-          conMontos, horasExtra, recordar: !!opciones?.puedeRecordar && recordar,
+          conMontos, horasExtra, diasTrabajados, recordar: !!opciones?.puedeRecordar && recordar,
         }),
       });
       if (!r.ok) {
@@ -189,7 +193,8 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
           </div>
 
           <OpcionesFormato
-            conMontos={conMontos} onConMontos={setConMontos} horasExtra={horasExtra} onHorasExtra={setHorasExtra}
+            conMontos={conMontos} onConMontos={setConMontos} diasTrabajados={diasTrabajados} onDiasTrabajados={setDiasTrabajados}
+            horasExtra={horasExtra} onHorasExtra={setHorasExtra}
             columnas={columnas} onColumnas={setColumnas} puedeRecordar={opciones.puedeRecordar} recordar={recordar} onRecordar={setRecordar} />
 
           <p className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-700">

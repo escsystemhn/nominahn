@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
       },
       planilla: {
         select: {
-          id: true, tipo: true, fechaInicio: true, fechaFin: true, fechaPago: true, estado: true, empresa: EMPRESA_BOLETA,
+          id: true, tipo: true, clase: true, mesVentas: true, fechaInicio: true, fechaFin: true, fechaPago: true, estado: true, empresa: EMPRESA_BOLETA,
           sucursal: { select: { id: true, nombre: true } }, division: { select: { nombre: true } }, departamento: { select: { nombre: true } },
         },
       },
@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
     for (const d of detalles) porPlanilla.set(d.planillaId, [...(porPlanilla.get(d.planillaId) ?? []), d]);
     const planillas = [...porPlanilla.values()].map((ds) => ds[0].planilla);
     const unGrupo = new Set(planillas.map((p) => p.sucursal?.id ?? "")).size <= 1;
-    const unPeriodo = new Set(planillas.map((p) => `${p.tipo}|${dia(p.fechaInicio)}|${dia(p.fechaFin)}`)).size <= 1;
+    const unPeriodo = new Set(planillas.map((p) => `${p.clase}|${p.tipo}|${dia(p.fechaInicio)}|${dia(p.fechaFin)}`)).size <= 1;
     const nombreDe = (p: (typeof planillas)[number]) => {
       const partes = p.sucursal ? [p.sucursal.nombre, p.division?.nombre, p.departamento?.nombre].filter(Boolean) as string[] : ["Toda la empresa"];
       const unidad = unGrupo && partes.length > 1 ? partes.slice(1).join(" / ") : partes.join(" / ");

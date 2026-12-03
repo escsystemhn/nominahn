@@ -122,7 +122,8 @@ export async function construirPayloadPlanilla(
 
   const resultado = construirAsiento(partida, mapeo, {
     planillaId: planilla.id,
-    tipoPlanilla: planilla.tipo,
+    // La de comisiones se distingue en el memo y en la referencia (NOM-COMISIONES-…).
+    tipoPlanilla: planilla.clase === "COMISIONES" ? "COMISIONES" : planilla.tipo,
     empresa: planilla.empresa.nombre,
     fechaInicio: planilla.fechaInicio,
     fechaFin: planilla.fechaFin,

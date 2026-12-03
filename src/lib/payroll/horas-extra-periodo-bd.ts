@@ -39,6 +39,19 @@ export async function cargarHorasDeMarcajes(db: Db, empleadoIds: readonly string
   return new Map([...porEmpleado].map(([id, lista]) => [id, sumarMarcajes(lista)]));
 }
 
+/**
+ * Los días trabajados escritos para el período, por empleado. Sólo los del registro de esas
+ * mismas fechas: los de una quincena no valen para el mes (`dias-trabajados.ts`).
+ */
+export async function cargarDiasFijados(db: Db, empleadoIds: readonly string[], desde: Date | string, hasta: Date | string): Promise<Map<string, number>> {
+  if (!empleadoIds.length) return new Map();
+  const filas = await db.horasExtraPeriodo.findMany({
+    where: { empleadoId: { in: [...empleadoIds] }, fechaInicio: fecha(desde), fechaFin: fecha(hasta), diasTrabajados: { not: null } },
+    select: { empleadoId: true, diasTrabajados: true },
+  });
+  return new Map(filas.map((f) => [f.empleadoId, Number(f.diasTrabajados)]));
+}
+
 /** Lo de hoy de cada empleado en el período: lo que el formato muestra y contra lo que se compara al importar. */
 export interface HorasDelPeriodoBd {
   fijadas: Map<string, HorasFijadas>;

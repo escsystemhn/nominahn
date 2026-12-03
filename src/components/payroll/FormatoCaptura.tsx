@@ -30,6 +30,8 @@ interface Opciones {
   columnas: Columna[];
   /** Lo recordado: si el formato lleva las horas extra. */
   horasExtra: boolean;
+  /** Lo recordado: si el formato lleva los días trabajados. */
+  diasTrabajados?: boolean;
   puedeRecordar: boolean;
 }
 
@@ -51,6 +53,7 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
   const [columnas, setColumnas] = useState<Columna[]>([]);
   const [conMontos, setConMontos] = useState(true);
   const [horasExtra, setHorasExtra] = useState(false);
+  const [diasTrabajados, setDiasTrabajados] = useState(true);
   const [recordar, setRecordar] = useState(true);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +71,7 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
         setCargadas({ tipo: periodo.tipo, o });
         setColumnas(o.columnas);
         setHorasExtra(!!o.horasExtra);
+        setDiasTrabajados(o.diasTrabajados !== false);
         const primera = o.unidades[0];
         setUnidad(primera ? clave(primera) : "");
         setMarcados(new Set(primera?.departamentos.map((x) => x.id) ?? []));
@@ -116,7 +120,7 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
           sucursalId: elegida.sucursalId, divisionId: elegida.divisionId,
           departamentoIds: elegida.departamentos.filter((d) => marcados.has(d.id)).map((d) => d.id),
           columnas: incluidas.map((c) => c.codigo),
-          conMontos, horasExtra, recordar: !!opciones?.puedeRecordar && recordar,
+          conMontos, horasExtra, diasTrabajados, recordar: !!opciones?.puedeRecordar && recordar,
         }),
       });
       if (!r.ok) {
@@ -140,7 +144,7 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
   }
 
   const et = opciones?.etiquetas ?? { grupo: "Grupo", sucursal: "Sucursal" };
-  const puede = !!elegida && marcados.size > 0 && (incluidas.length > 0 || horasExtra) && !errorPeriodo;
+  const puede = !!elegida && marcados.size > 0 && (incluidas.length > 0 || horasExtra || diasTrabajados) && !errorPeriodo;
   return (
     <Modal titulo={titulo} error={error ?? errorPeriodo} cargando={cargando} puedeGuardar={puede} onCerrar={onCerrar} onGuardar={() => void descargar()}
       textoGuardar={empleados === 1 ? "Descargar formato (1 empleado)" : `Descargar formato (${empleados} empleados)`}>
@@ -191,7 +195,8 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
           )}
 
           <OpcionesFormato
-            conMontos={conMontos} onConMontos={setConMontos} horasExtra={horasExtra} onHorasExtra={setHorasExtra}
+            conMontos={conMontos} onConMontos={setConMontos} diasTrabajados={diasTrabajados} onDiasTrabajados={setDiasTrabajados}
+            horasExtra={horasExtra} onHorasExtra={setHorasExtra}
             columnas={columnas} onColumnas={setColumnas} puedeRecordar={opciones.puedeRecordar} recordar={recordar} onRecordar={setRecordar} />
 
           <p className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-700">

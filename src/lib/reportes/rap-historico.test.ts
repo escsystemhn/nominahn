@@ -33,6 +33,18 @@ describe("Planilla RAP histórica", () => {
     expect(n(filas[0].salario)).toBe(60000);
   });
 
+  it("la comisión que retuvo su RAP en la planilla de comisiones entra en la base de su mes; la que no, no", () => {
+    const bases = new Map([["a|2036-03", money(40000)]]);
+    const { filas } = filasRapHistorico([
+      linea({ mes: "2036-03" }), linea({ mes: "2036-03" }),
+      linea({ mes: "2036-03", salarioBase: 0, comisiones: 10000, rapEmpleado: 150 }),
+      linea({ empleadoId: "b", nombre: "Beto", salarioBase: 0, comisiones: 8000 }),
+    ], (id, mes) => bases.get(`${id}|${mes}`) ?? null);
+    // A mes vencido marzo va con 40,000; la comisión con su RAP se suma aparte.
+    expect([n(filas[0].base), n(filas[0].salario), n(filas[0].rapEmpleado)]).toEqual([50000, 30000, 150]);
+    expect(n(filas[1].base)).toBe(0);
+  });
+
   it("sin líneas no hay filas y los totales son cero", () => {
     const { filas, totales } = filasRapHistorico([], () => null);
     expect(filas).toEqual([]);

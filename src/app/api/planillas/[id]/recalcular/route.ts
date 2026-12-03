@@ -23,6 +23,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (planilla.estado !== "BORRADOR") {
     return NextResponse.json({ error: "Sólo se recalcula una planilla en borrador." }, { status: 409 });
   }
+  // La de comisiones no se calcula: sus montos vienen de la plantilla. Se corrige importándola de nuevo.
+  if (planilla.clase === "COMISIONES") {
+    return NextResponse.json({ error: "La planilla de comisiones no se recalcula: corrija la plantilla y vuelva a importarla." }, { status: 409 });
+  }
 
   const calculo = await calcularLineas(planilla);
   if (!calculo.ok) return NextResponse.json(calculo.cuerpo, { status: calculo.status });

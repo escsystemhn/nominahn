@@ -136,9 +136,9 @@ export async function cargarHistorialIsr(
       },
       select: {
         empleadoId: true, salarioBase: true, ausencias: true, incapacidad: true,
-        montoHorasExtra: true, bonificaciones: true, otrosIngresos: true,
+        montoHorasExtra: true, bonificaciones: true, otrosIngresos: true, comisiones: true,
         isr: true, rapEmpleado: true, afpEmpleado: true,
-        planilla: { select: { tipo: true, fechaFin: true } },
+        planilla: { select: { tipo: true, clase: true, fechaFin: true } },
       },
     }),
   ]);
@@ -150,10 +150,12 @@ export async function cargarHistorialIsr(
   for (const l of lineas) {
     if (mesesImportados.has(`${l.empleadoId}|${l.planilla.fechaFin.getUTCMonth() + 1}`)) continue;
     historial.get(l.empleadoId)?.push({
-      meses: mesesDeTipo(l.planilla.tipo),
+      // La de comisiones no es un período más: lo que paga es ingreso variable del mes
+      // en que se pagó, sin sumar tiempo (si no, el promedio de variables se diluye).
+      meses: l.planilla.clase === "COMISIONES" ? 0 : mesesDeTipo(l.planilla.tipo),
       // Lo efectivamente pagado: las ausencias y la incapacidad no se pagaron.
       sueldo: money(l.salarioBase).minus(l.ausencias).minus(l.incapacidad),
-      variables: money(l.montoHorasExtra).plus(l.bonificaciones).plus(l.otrosIngresos),
+      variables: money(l.montoHorasExtra).plus(l.bonificaciones).plus(l.otrosIngresos).plus(l.comisiones),
       isrRetenido: l.isr,
       rap: l.rapEmpleado,
       afp: l.afpEmpleado,

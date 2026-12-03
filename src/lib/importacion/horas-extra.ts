@@ -152,6 +152,8 @@ export async function cargarCatalogos(db: PrismaClient, texto: string): Promise<
       ? Promise.resolve([])
       : db.planilla.findMany({
           where: {
+            // La de comisiones no paga horas: no cierra los días de nadie.
+            clase: "ORDINARIA",
             estado: { in: [...ESTADOS_OCUPAN_PERIODO] as EstadoPlanilla[] },
             fechaInicio: { lte: new Date(Math.max(...tiempos)) },
             fechaFin: { gte: new Date(Math.min(...tiempos)) },

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requerirPermiso } from "@/lib/auth/guard";
 import { formatDate } from "@/lib/utils";
 import { cargarPlan } from "@/lib/payroll/plan-cuentas";
+import { describirComisiones } from "@/lib/payroll/planilla-comisiones";
 import {
   generarPartidaContable,
   generarPartidaPorCentroCosto,
@@ -67,7 +68,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const partida = generarPartidaContable(planilla.detalles, { incluirProvisiones, plan });
   const esBorrador = planilla.estado === "BORRADOR";
   const avisoBorrador = "AVISO: planilla en BORRADOR, sin confirmar";
-  const concepto = `Planilla ${planilla.tipo} ${formatDate(planilla.fechaInicio)} al ${formatDate(planilla.fechaFin)} — ${planilla.empresa.nombre}${esBorrador ? " (BORRADOR)" : ""}`;
+  const titulo = planilla.clase === "COMISIONES"
+    ? `Planilla de comisiones — ${describirComisiones(planilla)}`
+    : `Planilla ${planilla.tipo} ${formatDate(planilla.fechaInicio)} al ${formatDate(planilla.fechaFin)}`;
+  const concepto = `${titulo} — ${planilla.empresa.nombre}${esBorrador ? " (BORRADOR)" : ""}`;
 
   // ─── Desglose por centro de costo ───────────────────────────────────────────
   if (porCentros) {

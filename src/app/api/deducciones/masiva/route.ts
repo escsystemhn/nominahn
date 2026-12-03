@@ -11,7 +11,7 @@ import { requerirPermiso } from "@/lib/auth/guard";
 import { alcanzaEmpleado } from "@/lib/auth/alcance";
 import { audit, getClientInfo } from "@/lib/audit";
 import { parsearBody, zId } from "@/lib/http/validar";
-import { CODIGO_ISR_FIJO, esMontoDelPeriodo } from "@/lib/payroll/deducciones";
+import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO, esMontoDelPeriodo } from "@/lib/payroll/deducciones";
 import { ESTADOS_QUE_COBRAN } from "@/lib/payroll/elegibles";
 import { decidirAsignacion, opcionesSiYaLaTiene } from "@/lib/payroll/asignacion-masiva";
 import { esFechaIso } from "@/lib/payroll/periodos-planilla";
@@ -47,6 +47,9 @@ export async function POST(req: NextRequest) {
   if (tipo.esLegal) return NextResponse.json({ error: `«${tipo.nombre}» es de ley: la calcula la planilla y no se asigna por empleado.` }, { status: 400 });
   if (tipo.codigo === CODIGO_ISR_FIJO && forma !== "SIEMPRE") {
     return NextResponse.json({ error: "La retención fija de ISR se cobra en cada planilla." }, { status: 400 });
+  }
+  if (tipo.codigo === CODIGO_RAP_FIJO && forma !== "SIEMPRE") {
+    return NextResponse.json({ error: "La retención de RAP se cobra en cada planilla, o se importa por período." }, { status: 400 });
   }
 
   // Montos: los mismos que acepta la pantalla (coma o punto, hasta 2 decimales).

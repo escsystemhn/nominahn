@@ -15,6 +15,7 @@ import { formatCurrency } from "@/lib/utils";
 import { derivarCuotasISR, validarTramosISR, validarTramosVecinal } from "@/lib/payroll/tramos";
 import EstadoBadge from "@/components/ui/EstadoBadge";
 import MetodoIsrConfig from "./MetodoIsrConfig";
+import ModoRapConfig from "./ModoRapConfig";
 import VecinalAnualConfig from "./VecinalAnualConfig";
 import DistribucionQuincenalConfig from "./DistribucionQuincenalConfig";
 import RapMesVencidoConfig from "./RapMesVencidoConfig";
@@ -189,6 +190,7 @@ export default function ParametrosLeyConfig() {
       </section>
 
       <DistribucionQuincenalConfig ihssMaximoMensual={maximo?.total ?? null} onCambio={setDistribucion} />
+      <ModoRapConfig />
       <RapMesVencidoConfig />
       <TablaISR inicial={datos.isr} onGuardado={recargar} />
       <MetodoIsrConfig />

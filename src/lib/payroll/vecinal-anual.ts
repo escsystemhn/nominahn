@@ -178,7 +178,7 @@ export async function confirmarVecinal(
   const cerradas = await tx.planillaDetalle.findMany({
     where: {
       empleadoId: { in: empleados.map((e) => e.id) },
-      planilla: { estado: { in: ["APROBADA", "PAGADA"] }, fechaInicio: { lte: new Date(`${opciones.fechaCobro}T00:00:00Z`) }, fechaFin: { gte: new Date(`${opciones.fechaCobro}T00:00:00Z`) } },
+      planilla: { clase: "ORDINARIA", estado: { in: ["APROBADA", "PAGADA"] }, fechaInicio: { lte: new Date(`${opciones.fechaCobro}T00:00:00Z`) }, fechaFin: { gte: new Date(`${opciones.fechaCobro}T00:00:00Z`) } },
     },
     select: { empleado: { select: { codigo: true } } },
     take: 1,

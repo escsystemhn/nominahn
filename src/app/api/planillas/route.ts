@@ -79,6 +79,8 @@ export async function POST(req: NextRequest) {
       divisionId: alcance.divisionId,
       departamentoId: alcance.departamentoId,
       tipo,
+      // La de comisiones del mismo mes y sucursal no es esta: puede convivir con la mensual.
+      clase: "ORDINARIA",
       fechaInicio: desde,
       fechaFin: hasta,
       estado: { in: [...ESTADOS_OCUPAN_PERIODO] as EstadoPlanilla[] },

@@ -2,17 +2,19 @@
 
 /**
  * Lo que comparten el formato por sucursal y el formato por grupo: si sale con los montos
- * de hoy, si lleva las horas extra y qué columnas de deducción, en qué orden y si se
- * recuerdan. Ver `FormatoCaptura` y `FormatoGrupo`.
+ * de hoy, si lleva los días trabajados y las horas extra, y qué columnas de deducción, en
+ * qué orden y si se recuerdan. Ver `FormatoCaptura` y `FormatoGrupo`.
  */
 
 export interface ColumnaFormato { codigo: string; etiqueta: string; incluida: boolean }
 
 export default function OpcionesFormato({
-  conMontos, onConMontos, horasExtra, onHorasExtra, columnas, onColumnas, puedeRecordar, recordar, onRecordar,
+  conMontos, onConMontos, diasTrabajados, onDiasTrabajados, horasExtra, onHorasExtra, columnas, onColumnas, puedeRecordar, recordar, onRecordar,
 }: {
   conMontos: boolean;
   onConMontos: (v: boolean) => void;
+  diasTrabajados: boolean;
+  onDiasTrabajados: (v: boolean) => void;
   horasExtra: boolean;
   onHorasExtra: (v: boolean) => void;
   columnas: ColumnaFormato[];
@@ -41,6 +43,16 @@ export default function OpcionesFormato({
         </span>
       </label>
 
+      <label className="flex items-start gap-2 text-sm text-gray-800" data-opcion-dias>
+        <input type="checkbox" className="mt-0.5 h-4 w-4" checked={diasTrabajados} onChange={(e) => onDiasTrabajados(e.target.checked)} />
+        <span>
+          Incluir los días trabajados
+          <span className="block text-xs text-gray-500">
+            Una columna antes de todo, con los días con derecho a salario de cada quien. Si escribe menos, la planilla descuenta los que faltan a salario diario.
+          </span>
+        </span>
+      </label>
+
       <label className="flex items-start gap-2 text-sm text-gray-800" data-opcion-horas-extra>
         <input type="checkbox" className="mt-0.5 h-4 w-4" checked={horasExtra} onChange={(e) => onHorasExtra(e.target.checked)} />
         <span>
@@ -53,7 +65,7 @@ export default function OpcionesFormato({
 
       <details className="rounded-lg border border-gray-200 px-3 py-2 text-sm" data-columnas-formato>
         <summary className="cursor-pointer font-medium text-gray-800">Columnas: {incluidas.length} de {columnas.length}</summary>
-        <p className="mt-1 text-xs text-gray-500">Marque las que lleva su planilla y póngalas en su orden. Las de ley no van: las calcula la planilla.</p>
+        <p className="mt-1 text-xs text-gray-500">Marque las que lleva su planilla y póngalas en su orden. Las de ley no van: las calcula la planilla, salvo el ISR o el RAP si están en manual.</p>
         <ul className="mt-2 divide-y divide-gray-100">
           {columnas.map((c, i) => (
             <li key={c.codigo} className="flex items-center gap-2 py-1">
@@ -68,7 +80,7 @@ export default function OpcionesFormato({
         {puedeRecordar && (
           <label className="mt-2 flex items-center gap-2 text-xs text-gray-700">
             <input type="checkbox" className="h-4 w-4" checked={recordar} onChange={(e) => onRecordar(e.target.checked)} />
-            Recordar estas columnas, su orden y si lleva horas extra para los próximos formatos
+            Recordar estas columnas, su orden y si lleva días trabajados y horas extra para los próximos formatos
           </label>
         )}
       </details>

@@ -14,13 +14,16 @@ import { parsearBody, zId } from "@/lib/http/validar";
 import { marcarAplicado, tomarLote } from "@/lib/importacion/lote";
 import {
   CLASE_BASE_RAP,
+  CLASE_DIAS_TRABAJADOS,
   CLASE_HORAS_EXTRA,
   CLASE_MONTO_PERIODO,
   ErrorMontos,
   aplicarBasesRap,
+  aplicarDiasTrabajados,
   aplicarHorasExtra,
   aplicarMontos,
   type OperacionBaseRap,
+  type OperacionDiasTrabajados,
   type OperacionHorasExtra,
   type OperacionMonto,
 } from "@/lib/importacion/montos-periodo";
@@ -29,10 +32,12 @@ import type { ResultadoImportacion } from "@/lib/importacion/tipos";
 
 const schema = z.object({ loteId: zId });
 
-type FilaLote = (OperacionMonto | OperacionBaseRap | OperacionHorasExtra) & PeriodoPlanilla;
+type FilaLote = (OperacionMonto | OperacionBaseRap | OperacionHorasExtra | OperacionDiasTrabajados) & PeriodoPlanilla;
 const esMonto = (f: FilaLote): f is OperacionMonto & PeriodoPlanilla => f.clase === CLASE_MONTO_PERIODO;
 const esBase = (f: FilaLote): f is OperacionBaseRap & PeriodoPlanilla => f.clase === CLASE_BASE_RAP;
 const esHoras = (f: FilaLote): f is OperacionHorasExtra & PeriodoPlanilla => f.clase === CLASE_HORAS_EXTRA;
+const esDias = (f: FilaLote): f is OperacionDiasTrabajados & PeriodoPlanilla => f.clase === CLASE_DIAS_TRABAJADOS;
+const CLASES: ReadonlySet<string> = new Set([CLASE_MONTO_PERIODO, CLASE_BASE_RAP, CLASE_HORAS_EXTRA, CLASE_DIAS_TRABAJADOS]);
 
 export async function POST(req: NextRequest) {
   const g = await requerirPermiso("deducciones.importar");
@@ -44,7 +49,7 @@ export async function POST(req: NextRequest) {
   if (!tomado.ok) return NextResponse.json({ error: tomado.motivo }, { status: tomado.codigo });
 
   const filas = tomado.lote.filas as unknown as FilaLote[];
-  if (!Array.isArray(filas) || filas.length === 0 || !filas.every((f) => f?.clase === CLASE_MONTO_PERIODO || f?.clase === CLASE_BASE_RAP || f?.clase === CLASE_HORAS_EXTRA)) {
+  if (!Array.isArray(filas) || filas.length === 0 || !filas.every((f) => CLASES.has(f?.clase))) {
     return NextResponse.json({ error: "Este archivo no es de montos del período." }, { status: 409 });
   }
   // Un archivo es de un período; el libro por grupo (2026-11-27), de uno por hoja.
@@ -56,6 +61,7 @@ export async function POST(req: NextRequest) {
   const montos = filas.filter(esMonto);
   const bases = filas.filter(esBase);
   const horas = filas.filter(esHoras);
+  const dias = filas.filter(esDias);
 
   const nada = () => ({ creados: 0, actualizados: 0, quitados: 0, ids: [] as string[] });
   const sumar = (a: ReturnType<typeof nada>, b: ReturnType<typeof nada>) => ({
@@ -64,13 +70,16 @@ export async function POST(req: NextRequest) {
   let resultado = nada();
   let deBases = nada();
   let deHoras = nada();
+  let deDias = nada();
   try {
-    // Todo o nada: montos, horas extra y bases del RAP de todos los períodos en la misma transacción.
+    // Todo o nada: montos, días, horas extra y bases del RAP de todos los períodos en la misma transacción.
     await prisma.$transaction(async (tx) => {
       for (const p of periodos) {
         const m = montos.filter(delPeriodo(p));
         const hx = horas.filter(delPeriodo(p));
+        const dx = dias.filter(delPeriodo(p));
         if (m.length) resultado = sumar(resultado, await aplicarMontos(tx, m, p));
+        if (dx.length) deDias = sumar(deDias, await aplicarDiasTrabajados(tx, dx, p));
         if (hx.length) deHoras = sumar(deHoras, await aplicarHorasExtra(tx, hx, p));
       }
       if (bases.length) deBases = await aplicarBasesRap(tx, bases);
@@ -85,6 +94,7 @@ export async function POST(req: NextRequest) {
     creados: resultado.creados, actualizados: resultado.actualizados, quitados: resultado.quitados,
     ...(bases.length ? { basesRap: { creadas: deBases.creados, actualizadas: deBases.actualizados, quitadas: deBases.quitados } } : {}),
     ...(horas.length ? { horasExtra: { creadas: deHoras.creados, actualizadas: deHoras.actualizados, quitadas: deHoras.quitados } } : {}),
+    ...(dias.length ? { diasTrabajados: { creados: deDias.creados, actualizados: deDias.actualizados, quitados: deDias.quitados } } : {}),
   };
   await marcarAplicado(prisma, tomado.lote.id, resumen);
 
@@ -103,6 +113,7 @@ export async function POST(req: NextRequest) {
       deducciones: resultado.ids,
       ...(bases.length ? { basesRap: deBases.ids } : {}),
       ...(horas.length ? { horasExtra: deHoras.ids } : {}),
+      ...(dias.length ? { diasTrabajados: deDias.ids } : {}),
     },
     ip,
     userAgent,
@@ -123,12 +134,14 @@ export async function POST(req: NextRequest) {
   }).filter(Boolean).join(" ");
   const textoBases = bases.length ? `Base del RAP: ${bases.length} empleado(s).` : "";
   const textoHoras = horas.length ? `Horas extra: ${horas.length} empleado(s).` : "";
+  const textoDias = dias.length ? `Días trabajados: ${dias.length} empleado(s).` : "";
   const respuesta: ResultadoImportacion = {
     loteId: tomado.lote.id,
-    creados: resultado.creados + deBases.creados + deHoras.creados,
-    actualizados: resultado.actualizados + resultado.quitados + deBases.actualizados + deBases.quitados + deHoras.actualizados + deHoras.quitados,
+    creados: resultado.creados + deBases.creados + deHoras.creados + deDias.creados,
+    actualizados: resultado.actualizados + resultado.quitados + deBases.actualizados + deBases.quitados + deHoras.actualizados + deHoras.quitados
+      + deDias.actualizados + deDias.quitados,
     omitidos: 0,
-    mensaje: `${[textoHoras, textoMontos, textoBases].filter(Boolean).join(" ") || "Ningún cambio."} Si la planilla ya existe, vuelva a calcularla.`,
+    mensaje: `${[textoDias, textoHoras, textoMontos, textoBases].filter(Boolean).join(" ") || "Ningún cambio."} Si la planilla ya existe, vuelva a calcularla.`,
   };
   return NextResponse.json(respuesta);
 }

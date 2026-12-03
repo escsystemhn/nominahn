@@ -18,7 +18,7 @@ import type { Content, TDocumentDefinitions } from "pdfmake/interfaces";
 import { pdfmakeListo } from "@/lib/reportes/salida";
 import { PRODUCTO } from "@/lib/marca";
 import type { LogoDocumento } from "@/lib/organizacion/logo-bd";
-import { avisoDeEstado, cuadriculaDelTrabajador, lineasDeMembrete, PIE_COMPROBANTE, seFirma, type DatosBoleta } from "./comprobante";
+import { avisoDeEstado, cuadriculaDelTrabajador, lineasDeMembrete, PIE_COMPROBANTE, seFirma, tituloDelComprobante, type DatosBoleta } from "./comprobante";
 
 const TINTA = "#0D2B38";
 const TEXTO = "#1B2A31";
@@ -275,7 +275,7 @@ export async function pdfComprobante(d: DatosBoleta, logo?: LogoDocumento | null
   const aviso = avisoDeEstado(d.estado);
   const definicion: TDocumentDefinitions = {
     ...BASE_DOCUMENTO,
-    info: { title: `Comprobante de pago del ${d.periodo}`, producer: PRODUCTO },
+    info: { title: tituloDelComprobante(d), producer: PRODUCTO },
     watermark: aviso ? { text: aviso.marca, color: ALERTA, opacity: 0.08, bold: true } : undefined,
     content: hojasDeComprobante(d, logo, false),
   };

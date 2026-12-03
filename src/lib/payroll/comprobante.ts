@@ -29,6 +29,8 @@ export interface DatosBoleta {
   identidad: string;
   periodo: string;
   tipoPlanilla: string;
+  /** De una planilla de comisiones: cambia el título del documento y del correo. */
+  comisiones?: boolean;
   fechaPago?: string | null;
   diasTrabajados: string;
   horasExtra: string;
@@ -111,6 +113,11 @@ export function cuadriculaDelTrabajador(d: DatosBoleta): Array<Array<[string, st
     [dato("Código", d.codigoEmpleado), dato("Identidad", d.identidad), dato("Puesto", d.puesto), dato("Departamento", d.departamento)],
     [dato("Días trabajados", d.diasTrabajados), dato("Sueldo mensual", d.salarioMensual), dato("Horas extra", Number(d.horasExtra) > 0 ? d.horasExtra : null), null],
   ].filter((fila) => fila.some(Boolean));
+}
+
+/** Título del documento y asunto del correo. */
+export function tituloDelComprobante(d: Pick<DatosBoleta, "periodo" | "comisiones">): string {
+  return d.comisiones ? `Comprobante de comisiones — ${d.periodo}` : `Comprobante de pago del ${d.periodo}`;
 }
 
 export const PIE_COMPROBANTE = "Si encuentra una diferencia, consulte a Recursos Humanos.";

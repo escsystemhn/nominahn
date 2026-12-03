@@ -7,7 +7,7 @@
  *
  *   GET                                → los grupos del alcance, con cuántos empleados
  *                                        cobran en quincenal y en mensual, y las columnas
- *   POST { grupoId, mes, quincena, frecuencias, columnas, conMontos, horasExtra, recordar }
+ *   POST { grupoId, mes, quincena, frecuencias, columnas, conMontos, horasExtra, diasTrabajados, recordar }
  *                                      → el .xlsx. La hoja quincenal es de esa quincena y la
  *                                        mensual, del mes completo.
  *
@@ -39,7 +39,8 @@ import {
 } from "@/lib/importacion/formato-captura";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { horasEnCelda } from "@/lib/payroll/horas-extra-periodo";
-import { cargarHorasDelPeriodo } from "@/lib/payroll/horas-extra-periodo-bd";
+import { cargarDiasFijados, cargarHorasDelPeriodo } from "@/lib/payroll/horas-extra-periodo-bd";
+import { diasPorOmision } from "@/lib/payroll/dias-trabajados";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
 import { ESTADOS_QUE_COBRAN } from "@/lib/payroll/elegibles";
 import { nombreCompleto } from "@/lib/utils";
@@ -56,6 +57,7 @@ const schema = z.object({
   columnas: z.array(z.string().trim().min(1).max(30)).max(100),
   conMontos: z.boolean().default(true),
   horasExtra: z.boolean().default(false),
+  diasTrabajados: z.boolean().default(true),
   recordar: z.boolean().default(false),
 });
 
@@ -138,6 +140,7 @@ export async function GET() {
     grupos,
     columnas: columnasDelFormato(tipos, guardado).map(({ tipo: t, incluida }) => ({ codigo: t.codigo, etiqueta: etiquetaTipo(t), incluida })),
     horasExtra: guardado?.horasExtra ?? false,
+    diasTrabajados: guardado?.diasTrabajados ?? true,
     puedeRecordar: puede(g.usuario, "deducciones.configurar"),
   });
 }
@@ -150,7 +153,9 @@ export async function POST(req: NextRequest) {
   const parsed = await parsearBody(req, schema);
   if (!parsed.ok) return parsed.response;
   const b = parsed.data;
-  if (b.columnas.length === 0 && !b.horasExtra) return NextResponse.json({ error: "Elija al menos una columna de deducción, o las horas extra." }, { status: 400 });
+  if (b.columnas.length === 0 && !b.horasExtra && !b.diasTrabajados) {
+    return NextResponse.json({ error: "Elija al menos una columna de deducción, los días trabajados o las horas extra." }, { status: 400 });
+  }
 
   const [conDivisiones, jerarquia, tipos] = await Promise.all([divisionesHabilitadas(prisma), jerarquiaNominaHabilitada(prisma), cargarTiposMatriz(prisma)]);
   const porCodigo = new Map(tipos.map((t) => [t.codigo, t]));
@@ -179,7 +184,10 @@ export async function POST(req: NextRequest) {
       tipoPlanilla: { in: b.frecuencias },
       departamentoId: { in: unidades.flatMap((u) => u.departamentos.map((d) => d.id)) },
     }, g.usuario),
-    select: { id: true, codigo: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true, departamentoId: true, tipoPlanilla: true },
+    select: {
+      id: true, codigo: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true, departamentoId: true, tipoPlanilla: true,
+      fechaIngreso: true, fechaSalida: true,
+    },
     orderBy: { codigo: "asc" },
     take: MAX_EMPLEADOS_FORMATO + 1,
   });
@@ -199,6 +207,9 @@ export async function POST(req: NextRequest) {
       : new Map();
     // Las horas de hoy: lo fijado para el período o, si no hay, lo que suman los marcajes.
     const horasHoy = b.horasExtra && b.conMontos ? await cargarHorasDelPeriodo(prisma, ids, periodo) : null;
+    // Los días de hoy: los escritos para el período o, si no hay, sus días con derecho a salario.
+    const diasHoy = b.diasTrabajados && b.conMontos ? await cargarDiasFijados(prisma, ids, periodo.desde, periodo.hasta) : null;
+    const porId = new Map(deEsta.map((e) => [e.id, e]));
     const secciones: SeccionFormato[] = unidades
       .map((u) => ({
         nombre: u.nombre,
@@ -217,6 +228,7 @@ export async function POST(req: NextRequest) {
         return e ? totalDeCelda(e) : null;
       },
       horas: (empleadoId, recargo) => (horasHoy ? horasEnCelda(horasHoy.fijadas.get(empleadoId), horasHoy.marcajes.get(empleadoId), recargo) || null : null),
+      dias: (empleadoId) => (diasHoy ? diasHoy.get(empleadoId) ?? diasPorOmision(porId.get(empleadoId)!, periodo) : null),
     });
   }
   if (!hojas.length) {
@@ -229,13 +241,14 @@ export async function POST(req: NextRequest) {
     etiquetaSucursal: conDivisiones ? et.division : et.sucursal,
     columnas,
     conHoras: b.horasExtra,
+    conDias: b.diasTrabajados,
     hojas,
   });
 
   // Las columnas elegidas quedan como el formato de la empresa (el mismo que el de por sucursal).
   if (b.recordar && puede(g.usuario, "deducciones.configurar")) {
     const elegidas = new Set(columnas.map((t) => t.codigo));
-    await guardarFormato(prisma, { columnas: columnas.map((t) => t.codigo), ocultas: tipos.map((t) => t.codigo).filter((c) => !elegidas.has(c)), horasExtra: b.horasExtra });
+    await guardarFormato(prisma, { columnas: columnas.map((t) => t.codigo), ocultas: tipos.map((t) => t.codigo).filter((c) => !elegidas.has(c)), horasExtra: b.horasExtra, diasTrabajados: b.diasTrabajados });
   }
 
   const { ip, userAgent } = getClientInfo(req);
@@ -245,7 +258,7 @@ export async function POST(req: NextRequest) {
     valorNuevo: {
       formato: "captura por grupo", grupo,
       hojas: hojas.map((h) => ({ periodo: h.periodo, sucursales: h.secciones.length, filas: h.filas })),
-      conMontos: b.conMontos, horasExtra: b.horasExtra, columnas: columnas.map((t) => t.codigo), incluyePII: true, alcance: g.usuario.alcance ?? "TODO",
+      conMontos: b.conMontos, horasExtra: b.horasExtra, diasTrabajados: b.diasTrabajados, columnas: columnas.map((t) => t.codigo), incluyePII: true, alcance: g.usuario.alcance ?? "TODO",
     },
     ip, userAgent,
   });

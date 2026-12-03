@@ -29,6 +29,8 @@ import { faltantesDelPeriodo } from "@/lib/payroll/faltantes-periodo-bd";
 import { nombresDeUnidades } from "@/lib/payroll/lote-planillas";
 import { COOKIE_VISTA_PLANILLA, leerVista } from "@/lib/payroll/vista-planilla";
 import { ETIQUETA_TIPO_PLANILLA, TIPOS_PLANILLA, periodoQueContiene, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
+import { describirComisiones, mesDeFecha, nombreMes as nombreDelMes, textoMesVentas } from "@/lib/payroll/planilla-comisiones";
 
 export const metadata = { title: "Planillas" };
 
@@ -86,15 +88,21 @@ export default async function PlanillasPage({
   const enTablero = sp.vista === "tablero";
 
   // Cuántas hay de cada frecuencia y estado, con los filtros de arriba: las pestañas y los pendientes.
-  const conteos = await prisma.planilla.groupBy({ by: ["tipo", "estado"], where: whereUnidad, _count: { _all: true } });
+  const conteos = await prisma.planilla.groupBy({ by: ["tipo", "clase", "estado"], where: whereUnidad, _count: { _all: true } });
   const cuantas = (f: (c: (typeof conteos)[number]) => boolean) => conteos.filter(f).reduce((n, c) => n + c._count._all, 0);
   const PENDIENTES = ["BORRADOR", "CALCULADA", "APROBADA"] as const;
-  const tiposConPlanillas = TIPOS_PLANILLA.filter((t) => cuantas((c) => c.tipo === t) > 0);
+  // Las de comisiones tienen su pestaña: no cuentan en la de su frecuencia (MENSUAL).
+  const tiposConPlanillas = TIPOS_PLANILLA.filter((t) => cuantas((c) => c.clase === "ORDINARIA" && c.tipo === t) > 0);
   // Con un estado elegido (p. ej. desde Inicio), la primera frecuencia que tiene planillas en ese estado.
-  const tiposDelEstado = estado ? TIPOS_PLANILLA.filter((t) => cuantas((c) => c.tipo === t && c.estado === estado) > 0) : [];
+  const tiposDelEstado = estado ? TIPOS_PLANILLA.filter((t) => cuantas((c) => c.clase === "ORDINARIA" && c.tipo === t && c.estado === estado) > 0) : [];
   const tipo: TipoPlanillaPeriodo = (TIPOS_PLANILLA as readonly string[]).includes(sp.tipo ?? "")
     ? (sp.tipo as TipoPlanillaPeriodo)
     : tiposDelEstado[0] ?? tiposConPlanillas[0] ?? "QUINCENAL";
+  // La pestaña «Comisiones»: con el módulo encendido o si ya hay alguna (aunque luego se apagara).
+  const comisionesEnEstado = estado ? cuantas((c) => c.clase === "COMISIONES" && c.estado === estado) : 0;
+  const verComisiones = (await comisionesHabilitadas(prisma)) || cuantas((c) => c.clase === "COMISIONES") > 0;
+  const enComisiones = !enLista && verComisiones
+    && (sp.tipo === "COMISIONES" || (!sp.tipo && !!estado && tiposDelEstado.length === 0 && comisionesEnEstado > 0));
 
   const [total, planillas, delTipo] = await Promise.all([
     enLista ? prisma.planilla.count({ where }) : Promise.resolve(0),
@@ -108,10 +116,10 @@ export default async function PlanillasPage({
       })
       : Promise.resolve([]),
     // Todas las de la frecuencia: se agrupan por período, mes y año.
-    enLista
+    enLista || enComisiones
       ? Promise.resolve([])
       : prisma.planilla.findMany({
-        where: { AND: [where, { tipo }] },
+        where: { AND: [where, { tipo, clase: "ORDINARIA" }] },
         select: {
           id: true, tipo: true, fechaInicio: true, fechaFin: true, estado: true, totalBruto: true, totalDeducciones: true, totalNeto: true,
           empresaId: true, sucursalId: true, divisionId: true, departamentoId: true,
@@ -124,8 +132,23 @@ export default async function PlanillasPage({
       }),
   ]);
 
+  // Las de comisiones, del mes de pago más reciente al más antiguo.
+  const deComisiones = enComisiones
+    ? await prisma.planilla.findMany({
+      where: { AND: [where, { clase: "COMISIONES" }] },
+      select: {
+        id: true, fechaInicio: true, mesVentas: true, estado: true, totalBruto: true, totalDeducciones: true, totalNeto: true,
+        empresaId: true, sucursalId: true, divisionId: true, departamentoId: true,
+        sucursal: unidad, division: unidad, departamento: unidad,
+        _count: { select: { detalles: { where: filtroPorEmpleado(usuario) } } },
+      },
+      orderBy: [{ fechaInicio: "desc" }, { createdAt: "desc" }],
+      take: 500,
+    })
+    : [];
+
   // Con alcance limitado, los montos son la suma de las personas que alcanza.
-  const visibles = await totalesVisibles(prisma, usuario, [...planillas, ...delTipo].map((p) => p.id));
+  const visibles = await totalesVisibles(prisma, usuario, [...planillas, ...delTipo, ...deComisiones].map((p) => p.id));
   const cifras = (p: { id: string; totalBruto: Prisma.Decimal; totalDeducciones: Prisma.Decimal; totalNeto: Prisma.Decimal }) => visibles?.get(p.id) ?? p;
   const dia = (d: Date) => d.toISOString().slice(0, 10);
   const grupos = agruparPorPeriodo(delTipo.map((p) => ({
@@ -154,7 +177,7 @@ export default async function PlanillasPage({
   )));
   const faltantes: Record<string, FaltaEnPeriodo> = {};
   let sinGenerar: PeriodoSinGenerar | null = null;
-  if (!enLista && !enTablero && puedeCrear) {
+  if (!enLista && !enTablero && !enComisiones && puedeCrear) {
     const revisar = [...(grupos.reciente?.periodos ?? []).map((p) => ({ tipo: p.tipo, desde: p.desde, hasta: p.hasta }))];
     if (!revisar.some((p) => claveDePeriodo(p) === claveDePeriodo(actual))) revisar.unshift(actual);
     const resultados = await faltasDe(revisar);
@@ -182,7 +205,7 @@ export default async function PlanillasPage({
   }
   // ─── Tablero sucursal × período (fase 3) ───────────────────────────────────
   let tablero: ReturnType<typeof armarTablero> | null = null;
-  if (enTablero) {
+  if (enTablero && !enComisiones) {
     const conPlanillas = [...new Map(delTipo.map((p) => {
       const x: PeriodoClave = { tipo, desde: dia(p.fechaInicio), hasta: dia(p.fechaFin) };
       return [claveDePeriodo(x), x] as const;
@@ -241,12 +264,16 @@ export default async function PlanillasPage({
     <div className="space-y-6">
       <PageHeader
         title="Planillas"
-        description="Por período de pago: cada quincena reúne las planillas de sus sucursales, para generarlas, confirmarlas, aprobarlas, pagarlas e imprimirlas juntas."
+        description={
+          enComisiones
+            ? "Comisiones sobre ventas: una planilla por sucursal y mes, llena con la plantilla del ERP de ventas."
+            : "Por período de pago: cada quincena reúne las planillas de sus sucursales, para generarlas, confirmarlas, aprobarlas, pagarlas e imprimirlas juntas."
+        }
         actions={
           puedeCrear && (
             <>
-              <Link href="/planillas/nueva" className="btn btn-secondary">
-                Nueva planilla
+              <Link href={enComisiones ? "/planillas/nueva?clase=comisiones" : "/planillas/nueva"} className="btn btn-secondary">
+                {enComisiones ? "Nueva planilla de comisiones" : "Nueva planilla"}
               </Link>
               <GenerarPeriodo tipoInicial={tipo} filtro={filtroGenerar} nombreFiltro={nombreFiltro} abrirAlCargar={sp.generar === "1"} />
             </>
@@ -293,11 +320,11 @@ export default async function PlanillasPage({
       />
 
       <div className="flex flex-wrap items-end justify-between gap-3">
-        {tiposConPlanillas.length > 0 ? (
+        {tiposConPlanillas.length > 0 || verComisiones ? (
           <nav className="flex flex-wrap gap-1 border-b border-gray-200" aria-label="Frecuencia">
             {tiposConPlanillas.map((t) => {
-              const pend = cuantas((c) => c.tipo === t && (PENDIENTES as readonly string[]).includes(c.estado));
-              const activa = !enLista && t === tipo;
+              const pend = cuantas((c) => c.clase === "ORDINARIA" && c.tipo === t && (PENDIENTES as readonly string[]).includes(c.estado));
+              const activa = !enLista && !enComisiones && t === tipo;
               return (
                 <Link key={t} href={consulta({ tipo: t, vista: enTablero ? "tablero" : undefined, page: undefined })} aria-current={activa ? "page" : undefined}
                   className={cn("-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium",
@@ -307,19 +334,81 @@ export default async function PlanillasPage({
                 </Link>
               );
             })}
+            {verComisiones && (() => {
+              const pend = cuantas((c) => c.clase === "COMISIONES" && (PENDIENTES as readonly string[]).includes(c.estado));
+              return (
+                <Link href={consulta({ tipo: "COMISIONES", vista: undefined, page: undefined })} aria-current={enComisiones ? "page" : undefined}
+                  className={cn("-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium",
+                    enComisiones ? "border-blue-500 text-gray-900" : "border-transparent text-gray-500 hover:text-gray-800")}>
+                  Comisiones
+                  {pend > 0 && <span className="rounded-full border border-amber-300 bg-amber-50 px-1.5 text-xs font-semibold text-amber-900" title={`${pend} por atender`}>{pend}</span>}
+                </Link>
+              );
+            })()}
           </nav>
         ) : <span />}
         <div className="inline-flex overflow-hidden rounded-lg border border-gray-200 bg-white text-sm" role="group" aria-label="Vista">
           <Link href={consulta({ vista: undefined, page: undefined })} aria-current={!enLista && !enTablero ? "page" : undefined}
             className={cn("px-3 py-1.5 font-medium", !enLista && !enTablero ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Por período</Link>
-          <Link href={consulta({ vista: "tablero", page: undefined })} aria-current={enTablero ? "page" : undefined}
-            className={cn("border-l border-gray-200 px-3 py-1.5 font-medium", enTablero ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Tablero</Link>
+          {!enComisiones && <Link href={consulta({ vista: "tablero", page: undefined })} aria-current={enTablero ? "page" : undefined}
+            className={cn("border-l border-gray-200 px-3 py-1.5 font-medium", enTablero ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Tablero</Link>}
           <Link href={consulta({ vista: "lista", page: undefined })} aria-current={enLista ? "page" : undefined}
             className={cn("border-l border-gray-200 px-3 py-1.5 font-medium", enLista ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Lista</Link>
         </div>
       </div>
 
-      {enTablero && (
+      {enComisiones && (
+        <div className="panel overflow-hidden">
+          {deComisiones.length === 0 ? (
+            <EstadoVacio
+              titulo={estado ? "Ninguna planilla de comisiones en ese estado." : hayFiltro ? "Ninguna planilla de comisiones incluye personal de esa unidad." : "Todavía no hay planillas de comisiones."}
+              detalle={hayFiltro || estado ? "Quite o cambie el filtro para ver las demás." : puedeCrear ? "Cree la de una sucursal y un mes, y llénela con la plantilla: las comisiones vienen calculadas del ERP de ventas." : "Cuando Nómina cree una, aparecerá aquí."}
+              accion={puedeCrear && !hayFiltro && !estado && <Link href="/planillas/nueva?clase=comisiones" className="btn btn-primary">Nueva planilla de comisiones</Link>}
+            />
+          ) : (
+            <div className="tabla-fija overflow-x-auto">
+              <table className="table-base tabla-tarjetas" data-comisiones>
+                <thead>
+                  <tr>
+                    <th>Mes de pago</th>
+                    <th>Ventas de</th>
+                    <th>Sucursal</th>
+                    <th className="num">Empleados</th>
+                    <th className="num">Comisiones</th>
+                    <th className="num">Deducciones</th>
+                    <th className="num">Neto</th>
+                    <th>Estado</th>
+                    <th><span className="sr-only">Acciones</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {deComisiones.map((p) => (
+                    <FilaEnlace key={p.id} href={`/planillas/${p.id}`}>
+                      <td data-titulo className="whitespace-nowrap">
+                        <Link href={`/planillas/${p.id}`} className="font-medium text-gray-900 hover:text-blue-700">
+                          {nombreDelMes(mesDeFecha(p.fechaInicio))}
+                        </Link>
+                      </td>
+                      <td data-etiqueta="Ventas de" className="whitespace-nowrap text-gray-600">{textoMesVentas(p.mesVentas) ?? "—"}</td>
+                      <td data-etiqueta="Sucursal" className="text-gray-600">{describirAlcance(p, niveles.todaLaEmpresa)}</td>
+                      <td data-etiqueta="Empleados" className="num">{p._count.detalles}</td>
+                      <td data-etiqueta="Comisiones" className="num whitespace-nowrap">{formatCurrency(cifras(p).totalBruto)}</td>
+                      <td data-etiqueta="Deducciones" className="num whitespace-nowrap text-gray-500">{formatCurrency(cifras(p).totalDeducciones)}</td>
+                      <td data-etiqueta="Neto" className="num whitespace-nowrap font-medium text-gray-900">{formatCurrency(cifras(p).totalNeto)}</td>
+                      <td data-etiqueta="Estado"><EstadoBadge valor={estadoDePlanilla(p.estado)} /></td>
+                      <td data-accion className="whitespace-nowrap text-right">
+                        <Link href={`/planillas/${p.id}`} className="text-sm font-medium text-blue-600 hover:underline">Ver detalle</Link>
+                      </td>
+                    </FilaEnlace>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {enTablero && !enComisiones && (
         tablero && tablero.columnas.length > 0 ? (
           <TableroPlanillas columnas={tablero.columnas} filas={tablero.filas} puedeGenerar={puedeCrear} />
         ) : (
@@ -332,7 +421,7 @@ export default async function PlanillasPage({
         )
       )}
 
-      {!enLista && !enTablero && (
+      {!enLista && !enTablero && !enComisiones && (
         grupos.reciente || sinGenerar ? (
           <SeleccionPlanillas puedeImprimir={puede(usuario, "reportes.ver")} permisos={[...permisosLote]} orden={vistaPlanilla.orden} dir={vistaPlanilla.dir}>
             <PlanillasPorPeriodo grupos={grupos} hoy={hoy} puedeImprimir={puede(usuario, "reportes.ver")}
@@ -396,11 +485,11 @@ export default async function PlanillasPage({
                   <FilaEnlace key={p.id} href={`/planillas/${p.id}`}>
                     <td data-titulo>
                       <Link href={`/planillas/${p.id}`} className="font-medium text-gray-900 hover:text-blue-700">
-                        {etiquetaEstado(p.tipo)}
+                        {p.clase === "COMISIONES" ? "Comisiones" : etiquetaEstado(p.tipo)}
                       </Link>
                     </td>
                     <td data-etiqueta="Período" className="whitespace-nowrap">
-                      {formatDate(p.fechaInicio)} al {formatDate(p.fechaFin)}
+                      {p.clase === "COMISIONES" ? describirComisiones(p) : <>{formatDate(p.fechaInicio)} al {formatDate(p.fechaFin)}</>}
                     </td>
                     {variasEmpresas && <td data-etiqueta={niveles.empresaLegal}>{p.empresa.nombre}</td>}
                     <td data-etiqueta="Alcance" className="text-gray-600">{describirAlcance(p, niveles.todaLaEmpresa)}</td>

@@ -14,7 +14,7 @@
 
 import { PRODUCTO } from "@/lib/marca";
 import { ajustarACaja, LOGO_CAJA_ALTO, LOGO_CAJA_ANCHO } from "@/lib/organizacion/logo";
-import { avisoDeEstado, filasDelTrabajador, lineasDeMembrete, PIE_COMPROBANTE, seFirma, type DatosBoleta } from "./comprobante";
+import { avisoDeEstado, filasDelTrabajador, lineasDeMembrete, PIE_COMPROBANTE, seFirma, tituloDelComprobante, type DatosBoleta } from "./comprobante";
 
 /** Identificador del logo dentro de un correo: ver `adjuntoDelLogo`. */
 export const CID_LOGO = "logo-sucursal";
@@ -164,7 +164,7 @@ export function comprobanteHtml(d: DatosBoleta, o: OpcionesComprobante = {}): st
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Comprobante de pago del ${esc(d.periodo)}</title>
+<title>${esc(tituloDelComprobante(d))}</title>
 <style>
   @page { size: letter; margin: 15mm; }
   @media print {

@@ -41,6 +41,8 @@ export interface DetalleParaPartida {
   montoHorasExtra: MoneyInput;
   bonificaciones: MoneyInput;
   otrosIngresos: MoneyInput;
+  /** Lo que paga la planilla de comisiones; cero en una ordinaria. */
+  comisiones?: MoneyInput | null;
   ihssEmpleado: MoneyInput;
   rapEmpleado: MoneyInput;
   afpEmpleado: MoneyInput;
@@ -115,6 +117,7 @@ export const CUENTAS = {
   horasExtra:         { cuenta: "610202", nombre: "Horas Extra", naturaleza: "GASTO" },
   bonificaciones:     { cuenta: "610203", nombre: "Bonificaciones", naturaleza: "GASTO" },
   otrosIngresos:      { cuenta: "610204", nombre: "Otros Ingresos Laborales", naturaleza: "GASTO" },
+  comisiones:         { cuenta: "610206", nombre: "Comisiones sobre Ventas", naturaleza: "GASTO" },
   patronalIhss:       { cuenta: "610601", nombre: "Aporte Patronal IHSS-EM", naturaleza: "GASTO" },
   patronalIvm:        { cuenta: "610602", nombre: "Aporte Patronal IVM", naturaleza: "GASTO" },
   patronalRap:        { cuenta: "610603", nombre: "Aporte Patronal RAP", naturaleza: "GASTO" },
@@ -176,6 +179,7 @@ export function generarPartidaContable(
   const montoHorasExtra   = sum((d) => d.montoHorasExtra);
   const bonificaciones    = sum((d) => d.bonificaciones);
   const otrosIngresos     = sum((d) => d.otrosIngresos);
+  const comisiones        = sum((d) => d.comisiones ?? 0);
   const ihssEmpleado      = sum((d) => d.ihssEmpleado);
   const rapEmpleado       = sum((d) => d.rapEmpleado);
   const afpEmpleado       = sum((d) => d.afpEmpleado);
@@ -247,6 +251,7 @@ export function generarPartidaContable(
   debe("horasExtra", montoHorasExtra);
   debe("bonificaciones", bonificaciones);
   debe("otrosIngresos", otrosIngresos);
+  debe("comisiones", comisiones);
   debe("patronalIhss", emEmpleador);
   debe("patronalIvm", ivmEmpleador);
   debe("patronalRap", rapEmpleador);

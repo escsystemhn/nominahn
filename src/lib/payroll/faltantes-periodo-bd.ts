@@ -47,7 +47,7 @@ export async function faltantesDelPeriodo(
       },
     }),
     db.planilla.findMany({
-      where: { AND: [{ tipo, fechaInicio: desde, fechaFin: hasta, estado: { in: ocupan } }, filtroPlanillas(usuario), opciones.filtroPlanillasOrg ?? {}] },
+      where: { AND: [{ tipo, clase: "ORDINARIA", fechaInicio: desde, fechaFin: hasta, estado: { in: ocupan } }, filtroPlanillas(usuario), opciones.filtroPlanillasOrg ?? {}] },
       select: {
         id: true, estado: true, empresaId: true, sucursalId: true, divisionId: true, departamentoId: true,
         sucursal: { select: { nombre: true } }, division: { select: { nombre: true } }, departamento: { select: { nombre: true } },
@@ -60,7 +60,7 @@ export async function faltantesDelPeriodo(
     empleados.length === 0 ? [] : (await db.planillaDetalle.findMany({
       where: {
         empleadoId: { in: empleados.map((e) => e.id) },
-        planilla: { estado: { in: ocupan }, fechaInicio: { lte: hasta }, fechaFin: { gte: desde } },
+        planilla: { clase: "ORDINARIA", estado: { in: ocupan }, fechaInicio: { lte: hasta }, fechaFin: { gte: desde } },
       },
       select: { empleadoId: true },
       distinct: ["empleadoId"],

@@ -33,6 +33,9 @@ import { CERO, money, sumarPor, type Money } from "@/lib/payroll/money";
 import { avisosDeDeducciones, columnasDeDeducciones, deduccionesPorNombre, leerDeduccionesGuardadas } from "@/lib/payroll/deducciones-de-linea";
 import type { DetalleIsrPersonalizado } from "@/lib/payroll/isr-personalizado";
 import { isrEsManual } from "@/lib/payroll/isr-personalizado-bd";
+import { rapEsManual } from "@/lib/payroll/rap-manual-bd";
+import { describirComisiones } from "@/lib/payroll/planilla-comisiones";
+import ImportarComisiones from "@/components/payroll/ImportarComisiones";
 import { cn } from "@/lib/utils";
 
 export default async function DetallePlanillaPage({
@@ -94,11 +97,16 @@ export default async function DetallePlanillaPage({
     const u = firmantes.find((x) => x.id === id);
     return u ? (u.name ?? u.email) : null;
   };
+  // La de comisiones no se calcula: llega con la plantilla, con sus montos tal como vienen del ERP de ventas.
+  const deComisiones = planilla.clase === "COMISIONES";
   // Se revisa mientras todavía se puede hacer algo al respecto: antes de confirmar y antes de aprobar.
-  const enRevision = !parcial && (planilla.estado === "BORRADOR" || planilla.estado === "CALCULADA");
+  // La de comisiones no: la revisión compara salarios, IHSS y RAP con la planilla anterior.
+  const enRevision = !parcial && !deComisiones && (planilla.estado === "BORRADOR" || planilla.estado === "CALCULADA");
   const { revision, anterior } = enRevision ? await cargarRevision(prisma, planilla) : { revision: null, anterior: null };
   // Con el ISR en manual, quien revisa debe saber que la planilla no lo calcula.
   const isrManual = enRevision && (await isrEsManual(prisma));
+  // Igual con la retención del RAP en manual.
+  const rapManual = enRevision && (await rapEsManual(prisma));
   const totalLineas = hayFiltro ? await prisma.planillaDetalle.count({ where: { planillaId: id, ...enAlcance } }) : planilla.detalles.length;
 
   // Enviar sólo tiene sentido con la planilla cerrada: antes de aprobarla, el
@@ -157,6 +165,7 @@ export default async function DetallePlanillaPage({
           ...siHay("Monto h. extra", "ingresos", (d) => d.montoHorasExtra),
           ...siHay("Bonificaciones", "ingresos", (d) => d.bonificaciones),
           ...siHay("Otros ingresos", "ingresos", (d) => d.otrosIngresos),
+          ...siHay("Comisiones", "ingresos", (d) => d.comisiones),
         ]
       : []),
     { titulo: "Bruto", grupo: "ingresos", valor: (d) => d.totalBruto, total: detalleIngresos },
@@ -176,11 +185,14 @@ export default async function DetallePlanillaPage({
     { titulo: "Neto", grupo: "totales", valor: (d) => d.salarioNeto, fuerte: true },
   ];
   const conHorasExtra = detalleIngresos && planilla.detalles.some((d) => Number(d.horasExtra) !== 0);
+  // Las comisiones no pagan días: la columna sólo diría cero.
+  const conDias = !deComisiones;
+  const antesDeMontos = Number(conDias) + Number(conHorasExtra);
   // Una línea divisoria donde empieza cada grupo (Días y H. extra van con los ingresos).
   const empiezaGrupo = columnas.map((c, j) => c.grupo !== (j === 0 ? "ingresos" : columnas[j - 1].grupo));
   const ROTULOS: Record<GrupoColumna, string> = { ingresos: "Ingresos", ley: "De ley", empleado: "Deducciones del empleado", deducciones: "Deducciones", totales: "Totales" };
   const gruposDeColumnas = (["ingresos", "ley", "empleado", "deducciones", "totales"] as const)
-    .map((g) => ({ g, titulo: ROTULOS[g], span: columnas.filter((c) => c.grupo === g).length + (g === "ingresos" ? 1 + Number(conHorasExtra) : 0) }))
+    .map((g) => ({ g, titulo: ROTULOS[g], span: columnas.filter((c) => c.grupo === g).length + (g === "ingresos" ? antesDeMontos : 0) }))
     .filter((x) => x.span > 0);
   // Hay líneas que todavía muestran las deducciones por categoría: recalcular el borrador las pone por tipo.
   const porCategoria = sinTipos && planilla.detalles.some((d) => leerDeduccionesGuardadas(d.deducciones) === null && (cobradasDe.get(d.empleadoId)?.length ?? 0) === 0
@@ -233,7 +245,7 @@ export default async function DetallePlanillaPage({
       ` entre ${x.periodosRestantes} período(s) que faltan.`;
   };
   // Empleado, días y horas extra; los montos; y el comprobante.
-  const COLUMNAS = 2 + Number(conHorasExtra) + columnas.length + 1;
+  const COLUMNAS = 1 + antesDeMontos + columnas.length + 1;
 
   // Imprime lo que se está viendo: la misma planilla, con el filtro de arriba si lo hay.
   const urlImprimir = (separar: boolean) => {
@@ -270,10 +282,10 @@ export default async function DetallePlanillaPage({
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Planilla ${etiquetaEstado(planilla.tipo).toLowerCase()}`}
+        title={deComisiones ? "Planilla de comisiones" : `Planilla ${etiquetaEstado(planilla.tipo).toLowerCase()}`}
         description={
           <>
-            Del {formatDate(planilla.fechaInicio)} al {formatDate(planilla.fechaFin)}. {planilla.empresa.nombre},{" "}
+            {deComisiones ? `${describirComisiones(planilla)}.` : <>Del {formatDate(planilla.fechaInicio)} al {formatDate(planilla.fechaFin)}.</>} {planilla.empresa.nombre},{" "}
             {planilla.sucursal ? describirAlcance(planilla) : niveles.todaLaEmpresa.toLowerCase()},{" "}
             {totalLineas === 1 ? "1 empleado" : `${totalLineas} empleados`}.
             {planilla.detalles.some((d) => d.isrDetalle) && " ISR por cálculo personalizado."}
@@ -295,6 +307,7 @@ export default async function DetallePlanillaPage({
               puedeAnularPagada={puede(usuario, "planillas.anular_pagada")}
               empleados={totalLineas}
               neto={formatCurrency(planilla.totalNeto)}
+              comisiones={deComisiones}
               revision={revision ? resumenDeRevision(revision) : undefined}
             />}
           </>
@@ -307,6 +320,7 @@ export default async function DetallePlanillaPage({
           creada={planilla.createdAt}
           aprobada={{ por: firmante(planilla.aprobadoPor), el: planilla.cerradaAt }}
           pagada={{ por: firmante(planilla.pagadoPor), el: planilla.fechaPago }}
+          comisiones={deComisiones}
         />
       )}
 
@@ -317,7 +331,20 @@ export default async function DetallePlanillaPage({
         </div>
       )}
 
-      {planilla.estado === "BORRADOR" && (
+      {planilla.estado === "BORRADOR" && deComisiones && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" data-borrador-comisiones>
+          <p className="font-semibold">Esta planilla de comisiones está en borrador.</p>
+          <p className="mt-1">
+            {totalLineas === 0
+              ? "Todavía no tiene líneas: descargue la plantilla, llénela con lo que calculó el ERP de ventas y súbala."
+              : "Los empleados no ven su comprobante. Si algo no cuadra, corrija el archivo y vuelva a subirlo: reemplaza las líneas."}
+            {" "}No calcula nada ni cobra cuotas de préstamos: el ISR, el RAP y cada deducción son los de la plantilla; el IHSS y el impuesto vecinal van en la ordinaria.
+            Cuando esté correcta, Confirmar planilla.
+          </p>
+        </div>
+      )}
+
+      {planilla.estado === "BORRADOR" && !deComisiones && (
         <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
           <p className="font-semibold">Esta planilla está en borrador.</p>
           <p className="mt-1">
@@ -377,6 +404,18 @@ export default async function DetallePlanillaPage({
         </div>
       )}
 
+      {rapManual && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" data-rap-manual>
+          <p className="font-semibold">La retención del RAP está en manual.</p>
+          <p className="mt-1">
+            Esta planilla no calcula lo que se le retiene al trabajador para el RAP: retiene lo importado para el período en la columna
+            «Retención RAP» (formato de captura o Montos del período). A quien no tenga nada no se le retiene. El aporte del patrono y la
+            Reserva Laboral sí se calculan. Si importó la retención después de calcularla, use Recalcular. Se cambia en{" "}
+            <Link href="/configuracion?seccion=parametros" className="font-medium underline underline-offset-2">Parámetros de ley</Link>.
+          </p>
+        </div>
+      )}
+
       {planilla.estado === "ANULADA" && (
         <div role="status" className="rounded-lg border border-gray-300 bg-gray-50 p-4 text-sm text-gray-800">
           <p className="font-semibold">Esta planilla está anulada.</p>
@@ -387,7 +426,11 @@ export default async function DetallePlanillaPage({
         </div>
       )}
 
-      <FranjaCifras cifras={resumen} etiqueta="Totales de la planilla" />
+      <FranjaCifras cifras={deComisiones ? resumen.filter((c) => c.label !== "Aportes patronales") : resumen} etiqueta="Totales de la planilla" />
+
+      {deComisiones && planilla.estado === "BORRADOR" && !parcial && puede(usuario, "planillas.calcular") && (
+        <ImportarComisiones planillaId={planilla.id} conLineas={totalLineas > 0} puedeAsignar={puede(usuario, "deducciones.configurar")} />
+      )}
 
       {revision && <RevisionPlanilla revision={revision} anterior={anterior} accion={planilla.estado === "BORRADOR" ? "confirmar" : "aprobar"} />}
 
@@ -455,7 +498,7 @@ export default async function DetallePlanillaPage({
                 <th rowSpan={2} data-divide="" className="border-l border-gray-200 px-3 text-center align-bottom">Comprobante</th>
               </tr>
               <tr>
-                <th className="num px-3 align-bottom">Días</th>
+                {conDias && <th className="num px-3 align-bottom">Días</th>}
                 {conHorasExtra && <th className="num px-3 align-bottom">H. extra</th>}
                 {columnas.map((c, j) => (
                   // Un nombre largo («Préstamo BANCATLAN») se parte en dos líneas en vez de ensanchar la tabla.
@@ -466,7 +509,9 @@ export default async function DetallePlanillaPage({
             </thead>
             <tbody>
               {planilla.detalles.length === 0 && (
-                <tr><td colSpan={COLUMNAS} className="py-8 text-center text-sm text-gray-500">Nadie de esa unidad está en esta planilla.</td></tr>
+                <tr><td colSpan={COLUMNAS} className="py-8 text-center text-sm text-gray-500">
+                  {deComisiones && !hayFiltro ? "Sin líneas todavía: se llenan con la plantilla." : "Nadie de esa unidad está en esta planilla."}
+                </td></tr>
               )}
               {entradas.map((e, i) => {
                 if (e.tipo === "grupo") {
@@ -491,7 +536,7 @@ export default async function DetallePlanillaPage({
                       <td style={sangria(e.nivel)} className="col-fija py-2">
                         Subtotal {e.grupo.nombre} <span className="font-normal text-gray-500">({personas === 1 ? "1 empleado" : `${personas} empleados`})</span>
                       </td>
-                      <td colSpan={1 + Number(conHorasExtra)} />
+                      {antesDeMontos > 0 && <td colSpan={antesDeMontos} />}
                       {montos(e.grupo.items).map((m, j) => (
                         <td key={j} className={cn("num whitespace-nowrap px-3 py-2", empiezaGrupo[j] && "border-l border-gray-200")}>{celdaMonto(m)}</td>
                       ))}
@@ -510,7 +555,7 @@ export default async function DetallePlanillaPage({
                       <span>Ingreso {formatDate(d.empleado.fechaIngreso)}, {textoAntiguedad(d.empleado.fechaIngreso, planilla.fechaFin)}</span>
                     </div>
                   </td>
-                  <td className="num px-3 py-2">{Number(d.diasTrabajados).toFixed(0)}</td>
+                  {conDias && <td className="num px-3 py-2">{Number(d.diasTrabajados).toFixed(0)}</td>}
                   {conHorasExtra && <td className="num px-3 py-2">{Number(d.horasExtra) === 0 ? celdaMonto(CERO) : Number(d.horasExtra).toFixed(1)}</td>}
                   {columnas.map((c, j) => {
                     const aviso = avisoDeCelda(d, c.titulo);
@@ -543,7 +588,7 @@ export default async function DetallePlanillaPage({
             </tbody>
             <tfoot>
               <tr className="border-t-2 border-gray-300 bg-gray-50 text-sm font-semibold text-gray-900">
-                <td colSpan={2 + Number(conHorasExtra)} className="px-3 py-3">
+                <td colSpan={1 + antesDeMontos} className="px-3 py-3">
                   {hayFiltro ? "Totales del filtro" : "Totales"}
                 </td>
                 {montos(planilla.detalles).map((m, j) => (

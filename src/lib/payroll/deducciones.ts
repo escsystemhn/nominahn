@@ -21,6 +21,14 @@ import { money, minimo, maximo, redondear, sumar, CERO, type Money, type MoneyIn
  */
 export const CODIGO_ISR_FIJO = "ISR-FIJO";
 
+/**
+ * Código del tipo «Retención de RAP por período» (2026-12-02): con el RAP en manual
+ * (Parámetros de ley) la retención del trabajador no se calcula, se retiene lo escrito
+ * para el período. Como la del ISR, no es una deducción más: va en la columna RAP. Lo
+ * patronal y la Reserva Laboral se siguen calculando.
+ */
+export const CODIGO_RAP_FIJO = "RAP-FIJO";
+
 // ─── MONTOS DEL PERÍODO ──────────────────────────────────────────────────────
 
 /**

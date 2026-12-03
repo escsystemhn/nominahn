@@ -7,6 +7,7 @@ import { contarBorradores } from "@/lib/organizacion/movimientos-division";
 import { CLAVE_POLITICA_ASISTENCIA } from "@/lib/asistencia/deducciones/politica-bd";
 import { ORDEN_EMPRESA_PRINCIPAL } from "@/lib/empresa";
 import { leerMinutosInactividad } from "@/lib/auth/inactividad-bd";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 
 export default async function ConfiguracionPage({ searchParams }: { searchParams: Promise<{ seccion?: string }> }) {
   const usuario = await requerirPermisoPagina([
@@ -23,6 +24,7 @@ export default async function ConfiguracionPage({ searchParams }: { searchParams
   const puedeParametros = puede(usuario, "configuracion.parametros");
   const puedeSap = puede(usuario, "configuracion.sap");
   const puedeBanco = puede(usuario, "configuracion.editar");
+  const conComisiones = puede(usuario, "configuracion.editar") ? await comisionesHabilitadas(prisma) : false;
 
   // Quien entra sólo por el correo saliente o los parámetros de ley no recibe los datos de la empresa:
   // se consultan únicamente si los puede ver.
@@ -98,6 +100,7 @@ export default async function ConfiguracionPage({ searchParams }: { searchParams
       puedeSeguridad={puedeSeguridad}
       puedeRespaldos={puedeRespaldos}
       puedeLimpiarPruebas={puedeLimpiarPruebas}
+      comisionesHabilitadas={conComisiones}
       minutosInactividad={minutosInactividad}
       seccionInicial={(await searchParams).seccion}
     />

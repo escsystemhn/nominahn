@@ -37,6 +37,7 @@ import { PRODUCTO } from "@/lib/marca";
 import { formatoIdentidad } from "@/lib/empleados/identidad";
 import { leerDetalle } from "@/lib/reportes/estructura-organizacional";
 import { cargarTablaEstructura } from "@/lib/reportes/estructura-organizacional-bd";
+import { describirComisiones } from "@/lib/payroll/planilla-comisiones";
 
 export async function GET(req: NextRequest) {
   const g = await requerirPermiso("reportes.ver");
@@ -172,6 +173,7 @@ export async function GET(req: NextRequest) {
         salario: money(d.salarioBase),
         horasExtra: money(d.montoHorasExtra),
         otrosIngresos: sumar(d.bonificaciones, d.otrosIngresos),
+        comisiones: money(d.comisiones),
         devengado: money(d.totalBruto),
         ihss: money(d.ihssEmpleado),
         rap: money(d.rapEmpleado),
@@ -208,6 +210,10 @@ export async function GET(req: NextRequest) {
     const ordenTipos = await nombresEnOrden(prisma);
     const tabla = reporteId === "resumen-planilla" ? tablaResumenPlanilla(lineas, niveles) : tablaPlanillaDetallada(lineas, niveles, ordenTipos);
     titulo = reporteId === "resumen-planilla" ? `Resumen de Planilla por ${porNiveles}` : `Planilla Detallada por ${porNiveles}`;
+    // Sólo de comisiones (la que se imprime desde su pantalla): que el título lo diga.
+    if (planillas.length && planillas.every((pl) => pl.clase === "COMISIONES")) {
+      titulo = reporteId === "resumen-planilla" ? `Resumen de Comisiones por ${porNiveles}` : `Planilla de Comisiones por ${porNiveles}`;
+    }
     ({ cabeceras, datos, filas } = tabla);
     // Cada sucursal (o cada grupo, sin divisiones) en su hoja: «Imprimir» de una planilla o de un período.
     if (reporteId === "planilla-detallada" && searchParams.get("porDivision") === "1") {
@@ -529,7 +535,7 @@ export async function GET(req: NextRequest) {
         ...filtroDet,
       },
       select: {
-        empleadoId: true, salarioBase: true, rapEmpleado: true, rapEmpleador: true, reservaLaboral: true,
+        empleadoId: true, salarioBase: true, comisiones: true, rapEmpleado: true, rapEmpleador: true, reservaLaboral: true,
         planilla: { select: { fechaFin: true } },
         empleado: {
           select: {
@@ -545,6 +551,7 @@ export async function GET(req: NextRequest) {
       rapNro: d.empleado.rapNro ?? "",
       mes: mesDe(d.planilla.fechaFin),
       salarioBase: d.salarioBase,
+      comisiones: d.comisiones,
       rapEmpleado: d.rapEmpleado,
       rapEmpleador: d.rapEmpleador,
       reservaLaboral: d.reservaLaboral,
@@ -864,8 +871,8 @@ export async function GET(req: NextRequest) {
     if (dep) filtros.push(`Departamento: ${dep.nombre}`);
   }
   if (planillaId && reporteId !== "nomina-banco") {
-    const pl = await prisma.planilla.findUnique({ where: { id: planillaId }, select: { fechaInicio: true, fechaFin: true, estado: true } });
-    if (pl) filtros.push(`Planilla del ${formatDate(pl.fechaInicio)} al ${formatDate(pl.fechaFin)}`);
+    const pl = await prisma.planilla.findUnique({ where: { id: planillaId }, select: { fechaInicio: true, fechaFin: true, estado: true, clase: true, mesVentas: true } });
+    if (pl) filtros.push(pl.clase === "COMISIONES" ? describirComisiones(pl) : `Planilla del ${formatDate(pl.fechaInicio)} al ${formatDate(pl.fechaFin)}`);
     if (pl?.estado === "BORRADOR") {
       titulo = `${titulo} (BORRADOR)`;
       filtros.push("BORRADOR: planilla sin confirmar");

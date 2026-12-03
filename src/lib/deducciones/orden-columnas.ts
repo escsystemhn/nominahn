@@ -5,11 +5,11 @@
  *
  * Sin guardar, el del formato de captura por sucursal si se recordó uno (la planilla de la
  * empresa ya tiene su orden); si tampoco, por nombre. Un tipo que no está en la lista va
- * al final, por nombre. El ISR fijo y el vecinal no cuentan: tienen su columna de ley.
+ * al final, por nombre. El ISR fijo, la retención de RAP y el vecinal no cuentan: tienen su columna de ley.
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { CODIGO_ISR_FIJO } from "@/lib/payroll/deducciones";
+import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
 import { CODIGO_VECINAL } from "@/lib/payroll/vecinal-anual";
 import { leerFormatoGuardado } from "@/lib/importacion/formato-captura";
 
@@ -17,7 +17,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 
 export const CLAVE_ORDEN_DEDUCCIONES = "PLANILLA_ORDEN_DEDUCCIONES";
 /** Van en sus columnas de ley, no entre las deducciones por tipo. */
-export const FUERA_DEL_ORDEN: ReadonlySet<string> = new Set([CODIGO_ISR_FIJO, CODIGO_VECINAL]);
+export const FUERA_DEL_ORDEN: ReadonlySet<string> = new Set([CODIGO_ISR_FIJO, CODIGO_RAP_FIJO, CODIGO_VECINAL]);
 
 export type OrigenOrden = "GUARDADO" | "FORMATO" | "NOMBRE";
 

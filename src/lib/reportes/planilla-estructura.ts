@@ -35,6 +35,8 @@ export interface LineaPlanilla {
   horasExtra: Money;
   /** Bonificaciones y otros ingresos. */
   otrosIngresos: Money;
+  /** Lo de una planilla de comisiones. Opcional: sin él, cero. */
+  comisiones?: Money;
   devengado: Money;
   ihss: Money;
   rap: Money;
@@ -68,6 +70,7 @@ export function consolidarPorEmpleado(lineas: readonly LineaPlanilla[]): LineaPl
     if (!actual) { porClave.set(clave, { ...l, porTipo: new Map(l.porTipo) }); continue; }
     actual.dias += l.dias;
     for (const k of SUMABLES) actual[k] = actual[k].plus(l[k]);
+    if (l.comisiones) actual.comisiones = (actual.comisiones ?? CERO).plus(l.comisiones);
     for (const [nombre, monto] of l.porTipo) actual.porTipo.set(nombre, (actual.porTipo.get(nombre) ?? CERO).plus(monto));
   }
   return [...porClave.values()];
@@ -124,13 +127,20 @@ export interface ColumnaDetalle {
  */
 export function columnasDetalle(lineas: readonly LineaPlanilla[], ordenTipos: readonly string[] = []): ColumnaDetalle[] {
   const hay = (f: (l: LineaPlanilla) => Money) => lineas.some((l) => !f(l).isZero());
+  const comisiones = (l: LineaPlanilla) => l.comisiones ?? CERO;
+  // Sólo planillas de comisiones: sin salario no hay horas extra ni IHSS que mostrar en
+  // cero (el RAP sí, si el ERP lo retuvo). Mezcladas con las ordinarias (un reporte del mes), las columnas de siempre.
+  const soloComisiones = hay(comisiones) && !hay((l) => l.salario);
+  const siAplica = (titulo: string, valor: (l: LineaPlanilla) => Money): ColumnaDetalle[] =>
+    soloComisiones && !hay(valor) ? [] : [{ titulo, valor }];
   return [
-    { titulo: "Salario", valor: (l) => l.salario },
-    { titulo: "Horas extra", valor: (l) => l.horasExtra },
-    { titulo: "Otros ingresos", valor: (l) => l.otrosIngresos },
+    ...siAplica("Salario", (l) => l.salario),
+    ...siAplica("Horas extra", (l) => l.horasExtra),
+    ...siAplica("Otros ingresos", (l) => l.otrosIngresos),
+    ...(hay(comisiones) ? [{ titulo: "Comisiones", valor: comisiones }] : []),
     { titulo: "Total devengado", valor: (l) => l.devengado },
-    { titulo: "IHSS", valor: (l) => l.ihss },
-    { titulo: "RAP", valor: (l) => l.rap },
+    ...siAplica("IHSS", (l) => l.ihss),
+    ...siAplica("RAP", (l) => l.rap),
     { titulo: "ISR", valor: (l) => l.isr },
     ...(hay((l) => l.vecinal) ? [{ titulo: "Imp. vecinal", valor: (l: LineaPlanilla) => l.vecinal }] : []),
     ...columnasDeDeducciones(lineas.map((l) => l.porTipo), ordenTipos).map((nombre) => ({ titulo: nombre, valor: (l: LineaPlanilla) => l.porTipo.get(nombre) ?? CERO })),

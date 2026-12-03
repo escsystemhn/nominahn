@@ -27,7 +27,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       empleado: { select: { ...EMPLEADO_BOLETA, sucursalId: true, departamentoId: true } },
       planilla: {
         select: {
-          tipo: true, fechaInicio: true, fechaFin: true, fechaPago: true, estado: true,
+          tipo: true, clase: true, mesVentas: true, fechaInicio: true, fechaFin: true, fechaPago: true, estado: true,
           empresa: EMPRESA_BOLETA,
         },
       },

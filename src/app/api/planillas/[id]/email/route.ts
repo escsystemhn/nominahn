@@ -12,6 +12,7 @@ import { construirBoleta, EMPLEADO_BOLETA, EMPRESA_BOLETA, sucursalDeBoleta, UBI
 import { claveDeLinea, cobradasSinDetalle } from "@/lib/payroll/deducciones-de-linea-bd";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import { adjuntoDelLogo, CID_LOGO, comprobanteHtml } from "@/lib/payroll/comprobante-html";
+import { tituloDelComprobante } from "@/lib/payroll/comprobante";
 import { logosDeSucursales } from "@/lib/organizacion/logo-bd";
 import { jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 
@@ -117,7 +118,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       await sendEmail({
         to: email,
         // Sin montos: el asunto se lee en la pantalla bloqueada del teléfono.
-        subject: `Comprobante de pago del ${datos.periodo}`,
+        subject: tituloDelComprobante(datos),
         html: comprobanteHtml(datos, {
           modo: "correo",
           logo: logo ? { src: `cid:${CID_LOGO}`, ancho: logo.ancho, alto: logo.alto, alt: `Logo de ${datos.sucursal ?? datos.empresa}` } : null,

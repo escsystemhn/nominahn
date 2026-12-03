@@ -126,6 +126,18 @@ export function esColumnaIsr(cabecera: string): boolean {
   return / (isr|retencion fuente|impuesto sobre renta) /.test(t);
 }
 
+/**
+ * «Aportación RAP», «Aport. RAP», «Retención RAP», «RAP», «Aporte al RAP»: la columna de lo
+ * que se le retiene al trabajador del RAP en una planilla. No lo son «Préstamo RAP» (un
+ * crédito), «Base RAP» (la base a mes vencido) ni «Fondo de Reserva Laboral (RAP)», que es
+ * patronal.
+ */
+export function esColumnaRap(cabecera: string): boolean {
+  const t = ` ${nombreComparable(cabecera)} `;
+  if (/ (prestamo|cxc|cuenta|cuentas|base|reserva|patron|patronal|empleador|fondo reserva) /.test(t)) return false;
+  return / rap /.test(t) || / rap fijo /.test(t);
+}
+
 export const PATRON_CODIGO = /^[A-Z0-9][A-Z0-9_-]{0,29}$/;
 
 /** El código como se guarda: mayúsculas, sin tildes, guiones en lugar de espacios. */

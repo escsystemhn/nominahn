@@ -191,7 +191,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   // resultado ya no es el que se revisó, no se confirma a ciegas: se actualiza el
   // borrador y se pide revisarlo otra vez.
   let calculo: CalculoPlanilla | null = null;
-  if (estado === "CALCULADA" && estadoActual === "BORRADOR") {
+  // Una de comisiones no se calcula ni cobra cuotas: lo importado es lo que se paga. Basta con
+  // que tenga líneas y ningún neto negativo (la importación ya lo impide; esto es la red).
+  if (estado === "CALCULADA" && estadoActual === "BORRADOR" && planilla.clase === "COMISIONES") {
+    if (planilla.detalles.length === 0) {
+      return NextResponse.json({ error: "La planilla de comisiones no tiene líneas: importe la plantilla antes de confirmarla." }, { status: 409 });
+    }
+    if (planilla.detalles.some((d) => Number(d.salarioNeto) < 0)) {
+      return NextResponse.json({ error: "Alguien queda con neto negativo: corrija la plantilla y vuelva a importarla." }, { status: 409 });
+    }
+  } else if (estado === "CALCULADA" && estadoActual === "BORRADOR") {
     const r = await calcularLineas(planilla);
     if (!r.ok) return NextResponse.json(r.cuerpo, { status: r.status });
 

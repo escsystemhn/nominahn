@@ -17,6 +17,7 @@ import type { Prisma, PrismaClient, TipoPlanilla } from "@prisma/client";
 import { CERO, money, sumar, type Money } from "@/lib/payroll/money";
 import {
   CODIGO_ISR_FIJO,
+  CODIGO_RAP_FIJO,
   MARCA_MONTO_PERIODO,
   cuotaDelPeriodo,
   esCadaPlanilla,
@@ -28,12 +29,14 @@ import { calcularRAP, calcularReservaLaboral, type ParametrosLegales } from "@/l
 import { mesAnterior, mesDe, nombreMes, partesMes, rangoMes, reglaDelMes } from "@/lib/payroll/rap-mes-vencido";
 import { cargarBasesImportadas, cargarDevengadoDelMes, leerBaseRap } from "@/lib/payroll/rap-mes-vencido-bd";
 import { formatCurrency, nombreCompleto } from "@/lib/utils";
-import { esColumnaIsr, nombreComparable, noEsDeduccionPorEmpleado, partirCabecera, sugerirCategoria, sugerirCodigo } from "@/lib/deducciones/tipos";
+import { esColumnaIsr, esColumnaRap, nombreComparable, noEsDeduccionPorEmpleado, partirCabecera, sugerirCategoria, sugerirCodigo } from "@/lib/deducciones/tipos";
 import { isrEsManual } from "@/lib/payroll/isr-personalizado-bd";
+import { rapEsManual } from "@/lib/payroll/rap-manual-bd";
+import { CODIGO_DIAS, ETIQUETA_DIAS, decidirDias, diasDelTipo, diasPorOmision, esColumnaDias, textoDias } from "@/lib/payroll/dias-trabajados";
 import {
   HORAS_MAXIMAS_PERIODO, RECARGOS, SIN_HORAS, decidirHoras, recargoDeCabecera, textoHoras, type ClaveRecargo,
 } from "@/lib/payroll/horas-extra-periodo";
-import { cargarHorasDelPeriodo, type HorasDelPeriodoBd } from "@/lib/payroll/horas-extra-periodo-bd";
+import { cargarDiasFijados, cargarHorasDelPeriodo, type HorasDelPeriodoBd } from "@/lib/payroll/horas-extra-periodo-bd";
 import { MAX_ORDINARIA_MAS_EXTRA_H } from "@/lib/horarios/ley";
 import { mapearColumnas, normalizarCabecera, parsearCsv, type ColumnaEsperada, type CsvParseado } from "./csv";
 import * as v from "./valores";
@@ -77,33 +80,62 @@ const MOTIVO_ISR_AUTOMATICO =
   "El ISR está en automático (Parámetros de ley): lo calcula el sistema, o lo fija la ficha del empleado. Para tomar esta columna, póngalo en manual.";
 
 const esIsr = (t: Pick<TipoColumna, "codigo">) => t.codigo === CODIGO_ISR_FIJO;
+
+/**
+ * La columna de la retención del RAP (2026-12-02). Sólo con el RAP en MANUAL (Parámetros de
+ * ley): lo que se le retiene al trabajador en el período se guarda como monto del período
+ * de `RAP-FIJO`, que la planilla usa en vez de calcularlo. Lo patronal no cambia.
+ */
+export const ETIQUETA_RAP = `Retención RAP del período (${CODIGO_RAP_FIJO})`;
+const ALIAS_RAP = [
+  "RAP", "Retención RAP", "Retención de RAP", "Ret. RAP", "Aportación RAP", "Aport. RAP", "Aporte RAP", "Aporte al RAP",
+  "Aportación al RAP", "RAP del período", "RAP trabajador", "RAP empleado",
+];
+const MOTIVO_RAP_AUTOMATICO =
+  "El RAP está en automático (Parámetros de ley): lo calcula la planilla. Para tomar esta columna, póngalo en manual.";
+const esRap = (t: Pick<TipoColumna, "codigo">) => t.codigo === CODIGO_RAP_FIJO;
+/** Las de ley escritas a mano: no son un descuento más y van primero. */
+const esDeLey = (t: Pick<TipoColumna, "codigo">) => esIsr(t) || esRap(t);
+
 /** Cómo se nombra el tipo en los mensajes. */
-const nombreTipo = (t: TipoColumna) => (esIsr(t) ? "ISR del período" : t.nombre);
+const nombreTipo = (t: TipoColumna) => (esIsr(t) ? "ISR del período" : esRap(t) ? "retención RAP del período" : t.nombre);
+
+/** Con qué está cada retención: si no se dice, se lee de Parámetros de ley. */
+export interface ModosRetencion {
+  isrManual?: boolean;
+  rapManual?: boolean;
+}
 
 /**
  * Tipos que pueden llevar monto del período: activos y no legales. La retención fija de
- * ISR, que es impuesto, sólo con el ISR en manual, y primero: no es un descuento más.
+ * ISR, que es impuesto, sólo con el ISR en manual, y la del RAP sólo con el RAP en manual;
+ * las dos primero: no son un descuento más.
  */
-export async function cargarTiposMatriz(db: PrismaClient | Prisma.TransactionClient, isrManual?: boolean): Promise<TipoColumna[]> {
-  const manual = isrManual ?? (await isrEsManual(db));
+export async function cargarTiposMatriz(db: PrismaClient | Prisma.TransactionClient, modos: ModosRetencion = {}): Promise<TipoColumna[]> {
+  const [isrManual, rapManual] = await Promise.all([
+    modos.isrManual ?? isrEsManual(db),
+    modos.rapManual ?? rapEsManual(db),
+  ]);
+  const fuera = [...(isrManual ? [] : [CODIGO_ISR_FIJO]), ...(rapManual ? [] : [CODIGO_RAP_FIJO])];
   const tipos = (await db.tipoDeduccionConfig.findMany({
-    where: { activo: true, esLegal: false, ...(manual ? {} : { codigo: { not: CODIGO_ISR_FIJO } }) },
+    where: { activo: true, esLegal: false, ...(fuera.length ? { codigo: { notIn: fuera } } : {}) },
     select: { id: true, codigo: true, nombre: true, tipo: true },
     orderBy: { nombre: "asc" },
   })).map(({ tipo, ...t }): TipoColumna => ({ ...t, categoria: tipo }));
   return [
     ...tipos.filter(esIsr).map((t) => ({ ...t, etiqueta: ETIQUETA_ISR, alias: ALIAS_ISR })),
-    ...tipos.filter((t) => !esIsr(t)),
+    ...tipos.filter(esRap).map((t) => ({ ...t, etiqueta: ETIQUETA_RAP, alias: ALIAS_RAP })),
+    ...tipos.filter((t) => !esDeLey(t)),
   ];
 }
 
 /** Cómo llaman al código del empleado las planillas hechas a mano. */
-const ALIAS_CODIGO = [
+export const ALIAS_CODIGO = [
   "codigo", "código", "Código Empl.", "Cod. Empl.", "Cód. Empl.", "Código Emp.", "Cod. Emp.", "Código Empleado",
   "Código del empleado", "Código de empleado", "Cod. Empleado", "Cod", "Cód.", "No. Empleado", "Núm. Empleado",
   "Número de empleado", "Empleado No.",
 ];
-const ALIAS_NOMBRE = ["nombre", "Nombre del Empleado", "Nombre Empleado", "Nombre completo", "Nombre y apellidos", "Nombres"];
+export const ALIAS_NOMBRE = ["nombre", "Nombre del Empleado", "Nombre Empleado", "Nombre completo", "Nombre y apellidos", "Nombres"];
 
 export const COLUMNA_CODIGO: ColumnaCsv = {
   clave: "empleado_codigo",
@@ -128,7 +160,9 @@ export function columnasMatriz(tipos: readonly TipoColumna[]): ColumnaCsv[] {
       etiqueta: etiquetaTipo(t),
       descripcion: esIsr(t)
         ? "La retención de ISR del período, en Lempiras (el ISR está en manual). Vacía: no cambia; 0: no se retiene."
-        : `Lo que se descuenta de «${t.nombre}» en el período, en Lempiras. Vacío o 0: nada.`,
+        : esRap(t)
+          ? "Lo que se le retiene al trabajador del RAP en el período, en Lempiras (el RAP está en manual). Vacía: no cambia; 0: no se retiene."
+          : `Lo que se descuenta de «${t.nombre}» en el período, en Lempiras. Vacío o 0: nada.`,
       formato: "monto",
       ejemplo: "500.00",
     })),
@@ -365,6 +399,36 @@ export interface OperacionHorasExtra {
   referencia: string;
 }
 
+// ─── DÍAS TRABAJADOS DEL PERÍODO ─────────────────────────────────────────────
+//
+// Sin reloj (2026-12-02), el formato lleva los días trabajados de cada empleado en el
+// período (`lib/payroll/dias-trabajados.ts`). Se guardan en `HorasExtraPeriodo.diasTrabajados`
+// y la planilla de esas fechas descuenta los días con derecho a salario que faltan.
+
+/** Marca de las filas del lote que son días trabajados del período. */
+export const CLASE_DIAS_TRABAJADOS = "DIAS_TRABAJADOS";
+export const CLAVE_DIAS_COLUMNA = "dias_trabajados";
+
+/** Los días de un empleado que cambian: lo que se escribe al confirmar. */
+export interface OperacionDiasTrabajados {
+  clase: typeof CLASE_DIAS_TRABAJADOS;
+  linea: number;
+  /** PONER fija los días; QUITAR vuelve a lo de siempre (todos sus días con derecho a salario). */
+  accion: "PONER" | "QUITAR";
+  empleadoId: string;
+  /** «13.00», o null al quitar. */
+  dias: string | null;
+  antes: string;
+  despues: string;
+  referencia: string;
+}
+
+/** Lo de hoy de los días: lo escrito para el período y los días con derecho a salario de cada quien. */
+export interface DiasDelPeriodo {
+  fijados: Map<string, number>;
+  porOmision: Map<string, number>;
+}
+
 // ─── VALIDACIÓN DEL ARCHIVO ──────────────────────────────────────────────────
 
 export interface EmpleadoMatriz {
@@ -375,11 +439,25 @@ export interface EmpleadoMatriz {
   departamentoId: string;
   tipoPlanilla: TipoPlanilla;
   cobra: boolean;
+  /** La ficha deduce RAP (el interruptor del administrador). Sin el dato, sí. */
+  aplicaRap?: boolean;
 }
 
 /** Planilla del período en que ya está el empleado. */
 export interface PlanillaDelPeriodo {
   estado: "BORRADOR" | "CALCULADA" | "APROBADA" | "PAGADA";
+}
+
+/**
+ * Lo que hace falta para reconocer las columnas de un archivo de montos: los tipos, las
+ * asignaciones recordadas y lo que no se importa. Lo comparte la planilla de comisiones.
+ */
+export interface ContextoColumnas {
+  tipos: TipoColumna[];
+  equivalencias?: Map<string, string>;
+  noImportables: Map<string, string>;
+  /** Por qué se ignora una columna del RAP de ley, si no es el motivo de siempre (el RAP en automático). */
+  motivoRap?: string;
 }
 
 export interface ContextoMontos {
@@ -398,6 +476,8 @@ export interface ContextoMontos {
   baseRap?: ContextoBaseRap | null;
   /** Horas extra del período de hoy (lo fijado y lo de los marcajes), para las columnas de horas. */
   horas?: HorasDelPeriodoBd | null;
+  /** Días trabajados de hoy, para la columna de días. Sin esto, se toman los del período completo. */
+  dias?: DiasDelPeriodo | null;
 }
 
 /** Una base del RAP que cambia: lo que se escribe al confirmar. */
@@ -428,7 +508,7 @@ export interface OperacionMonto {
 }
 
 export interface ResultadoMontos {
-  operaciones: Array<OperacionMonto | OperacionBaseRap | OperacionHorasExtra>;
+  operaciones: Array<OperacionMonto | OperacionBaseRap | OperacionHorasExtra | OperacionDiasTrabajados>;
   incidencias: Incidencia[];
   previsualizacion: FilaPrevisualizada[];
   columnasDesconocidas: string[];
@@ -469,7 +549,7 @@ export interface HojaMontos {
 }
 
 /** Columnas del archivo ya asignadas. */
-interface Mapeo {
+export interface Mapeo {
   indices: Record<string, number>;
   desconocidas: string[];
   ignoradas: Array<{ cabecera: string; motivo: string }>;
@@ -485,7 +565,7 @@ const FILAS_DE_TITULO = 15;
  * sus nombres; y por último el nombre con las abreviaturas escritas completas, sólo si
  * corresponde a un único tipo.
  */
-function mapearMontos(cabeceras: readonly string[], ctx: ContextoMontos, esperadas: readonly ColumnaEsperada[]): Mapeo {
+export function mapearMontos(cabeceras: readonly string[], ctx: ContextoColumnas, esperadas: readonly ColumnaEsperada[]): Mapeo {
   const { indices, desconocidas: sinMapear } = mapearColumnas(cabeceras, esperadas);
   const leidas: ColumnaLeida[] = [];
   for (const t of ctx.tipos) {
@@ -494,6 +574,7 @@ function mapearMontos(cabeceras: readonly string[], ctx: ContextoMontos, esperad
   }
   const libre = (t: TipoColumna) => indices[claveTipo(t.id)] === undefined;
   const isr = ctx.tipos.find(esIsr);
+  const rap = ctx.tipos.find(esRap);
   const desconocidas: string[] = [];
   const ignoradas: Mapeo["ignoradas"] = [];
 
@@ -503,6 +584,16 @@ function mapearMontos(cabeceras: readonly string[], ctx: ContextoMontos, esperad
       indices[claveTipo(t.id)] = i;
       leidas.push({ cabecera, tipo: etiquetaTipo(t), codigo: t.codigo, por });
     };
+    // Los días trabajados («Días trabajados», «(DIAS)»): tampoco son un tipo de deducción.
+    if (esColumnaDias(cabecera)) {
+      if (indices[CLAVE_DIAS_COLUMNA] === undefined) {
+        indices[CLAVE_DIAS_COLUMNA] = i;
+        leidas.push({ cabecera, tipo: ETIQUETA_DIAS, codigo: CODIGO_DIAS, por: "NOMBRE" });
+      } else {
+        ignoradas.push({ cabecera, motivo: "Ya hay otra columna de días trabajados en el archivo." });
+      }
+      continue;
+    }
     // Las horas extra del período («Horas extra 25 %», «(HE-25)»): no son un tipo de deducción.
     const recargo = recargoDeCabecera(cabecera);
     if (recargo) {
@@ -522,6 +613,9 @@ function mapearMontos(cabeceras: readonly string[], ctx: ContextoMontos, esperad
     const recordado = idRecordado ? ctx.tipos.find((t) => t.id === idRecordado) : undefined;
     if (recordado && libre(recordado)) { asignar(recordado, "RECORDADA"); continue; }
 
+    // Con el RAP en manual, su columna se toma aunque se llame como el tipo de ley («RAP - Fondo de Vivienda»).
+    if (rap && libre(rap) && esColumnaRap(cabecera)) { asignar(rap, "PARECIDO"); continue; }
+
     const motivo = ctx.noImportables.get(normalizarCabecera(cabecera)) ?? (codigo ? ctx.noImportables.get(normalizarCabecera(codigo)) : undefined);
     if (motivo) { ignoradas.push({ cabecera, motivo }); continue; }
 
@@ -532,7 +626,11 @@ function mapearMontos(cabeceras: readonly string[], ctx: ContextoMontos, esperad
     }
 
     const forma = nombreComparable(nombre);
-    const parecidos = forma ? ctx.tipos.filter((t) => !esIsr(t) && (nombreComparable(t.nombre) === forma || nombreComparable(t.codigo) === forma)) : [];
+    if (esColumnaRap(cabecera)) {
+      ignoradas.push({ cabecera, motivo: rap ? "Ya hay otra columna de la retención RAP en el archivo." : ctx.motivoRap ?? MOTIVO_RAP_AUTOMATICO });
+      continue;
+    }
+    const parecidos = forma ? ctx.tipos.filter((t) => !esDeLey(t) && (nombreComparable(t.nombre) === forma || nombreComparable(t.codigo) === forma)) : [];
     if (parecidos.length === 1 && libre(parecidos[0])) { asignar(parecidos[0], "PARECIDO"); continue; }
     desconocidas.push(cabecera);
   }
@@ -556,7 +654,7 @@ function unirDosFilas(arriba: readonly string[], abajo: readonly string[], recon
  * la que más columnas reconoce, siempre que traiga el código del empleado; a igualdad,
  * la primera y de una sola fila. Si ninguna lo trae, la primera fila, como siempre.
  */
-export function ubicarCabecera(csv: Pick<CsvParseado, "cabeceras" | "filas" | "lineaCabecera">, ctx: ContextoMontos, esperadas: readonly ColumnaEsperada[]): HojaMontos {
+export function ubicarCabecera(csv: Pick<CsvParseado, "cabeceras" | "filas" | "lineaCabecera">, ctx: ContextoColumnas, esperadas: readonly ColumnaEsperada[]): HojaMontos {
   const registros = [{ linea: csv.lineaCabecera ?? 1, celdas: csv.cabeceras }, ...csv.filas];
   const reconoce = (c: string) => {
     const m = mapearMontos([c], ctx, esperadas);
@@ -625,14 +723,17 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
   }
   const columnasTipo = ctx.tipos.filter((t) => indices[claveTipo(t.id)] !== undefined);
   const columnasHoras = RECARGOS.filter((rc) => indices[claveHoras(rc.clave)] !== undefined);
+  const conDias = indices[CLAVE_DIAS_COLUMNA] !== undefined;
+  const diasHoy = ctx.dias ?? null;
+  const diasTope = diasDelTipo(ctx.periodo.tipo);
   const horasHoy = ctx.horas ?? { fijadas: new Map(), marcajes: new Map() };
   const diasPeriodo = Math.round((fecha(ctx.periodo.hasta).getTime() - fecha(ctx.periodo.desde).getTime()) / 86_400_000) + 1;
-  if (columnasTipo.length === 0 && !(conBase && br) && columnasHoras.length === 0) {
+  if (columnasTipo.length === 0 && !(conBase && br) && columnasHoras.length === 0 && !conDias) {
     r.incidencias.push({
       linea: L, severidad: "ERROR",
       mensaje: r.columnasDesconocidas.length
         ? "Ninguna columna es todavía un tipo de deducción: créelos abajo o en Tipos de deducción, y vuelva a revisar."
-        : "El archivo no trae ninguna columna de deducción ni de horas extra. Las columnas se llaman como el tipo, por ejemplo «Cooperativa (COOP1)», o «Horas extra 25 %».",
+        : "El archivo no trae ninguna columna de deducción, de días trabajados ni de horas extra. Las columnas se llaman como el tipo, por ejemplo «Cooperativa (COOP1)», o «Días trabajados» y «Horas extra 25 %».",
     });
     return r;
   }
@@ -648,6 +749,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     // Una fila vacía no se toca, aunque sea de alguien inactivo o de otro código.
     const conDatos = columnasTipo.some((t) => !v.vacia(celdas[indices[claveTipo(t.id)]]))
       || columnasHoras.some((rc) => !v.vacia(celdas[indices[claveHoras(rc.clave)]]))
+      || (conDias && !v.vacia(celdas[indices[CLAVE_DIAS_COLUMNA]]))
       || (conBase && br !== null && !v.vacia(celdas[indices[CLAVE_BASE_RAP_COLUMNA]]));
     if (!conDatos) {
       if (codigo) r.sinMontos++;
@@ -675,6 +777,53 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     const planilla = ctx.planillas.get(emp.id);
     const cerrada = planilla && (planilla.estado === "APROBADA" || planilla.estado === "PAGADA");
     let cambiaAlgo = false;
+
+    // Días trabajados: lo primero del archivo y de la vista previa.
+    if (conDias) {
+      const bruto = celdaMonto(celdas[indices[CLAVE_DIAS_COLUMNA]]);
+      if (!v.vacia(bruto)) {
+        const leido = v.decimal(bruto, { min: 0, max: diasTope });
+        if (!leido.ok) error(`${leido.error} Los días trabajados van de 0 a ${diasTope} en una planilla ${ctx.periodo.tipo.toLowerCase()}.`, ETIQUETA_DIAS);
+        else {
+          const nuevo = Number(leido.valor.toFixed(2));
+          const fijado = diasHoy?.fijados.get(emp.id) ?? null;
+          const porOmision = diasHoy?.porOmision.get(emp.id) ?? diasTope;
+          const d = decidirDias(fijado, porOmision, nuevo);
+          if (nuevo > porOmision) {
+            r.incidencias.push({
+              linea, columna: ETIQUETA_DIAS, severidad: "AVISO",
+              mensaje: `${emp.codigo} tiene ${textoDias(porOmision)} con derecho a salario en este período (por su fecha de ingreso o de salida): se le pagan ${textoDias(porOmision)}, no ${textoDias(nuevo)}.`,
+            });
+          }
+          if (d.accion === "IGUAL") r.sinCambio++;
+          else if (!emp.cobra) error("El empleado no está activo: no se le pueden poner días trabajados.", ETIQUETA_DIAS);
+          else if (emp.tipoPlanilla !== ctx.periodo.tipo) {
+            r.incidencias.push({
+              linea, columna: ETIQUETA_DIAS, severidad: "AVISO",
+              mensaje: `${emp.codigo} cobra en planilla ${emp.tipoPlanilla.toLowerCase()}: sus días trabajados se escriben en el formato de esa planilla. Se ignoran.`,
+            });
+          } else if (cerrada) error(`La planilla de este período ya está ${ESTADO_PLANILLA[planilla.estado]}: sus días trabajados no se pueden cambiar.`, ETIQUETA_DIAS);
+          else {
+            cambiaAlgo = true;
+            const referencia = `${emp.codigo} ${emp.nombre}, días trabajados`;
+            const tipoCambio = d.accion === "QUITAR" ? "QUITAR" : fijado === null ? "CREAR" : "ACTUALIZAR";
+            if (tipoCambio === "CREAR") r.nuevos++;
+            else if (tipoCambio === "QUITAR") r.seQuitan++;
+            else r.cambian++;
+            const noTrabajados = porOmision - d.despues;
+            const nota = `${textoDias(d.antes)} → ${textoDias(d.despues)}`;
+            r.previsualizacion.push({
+              linea, accion: tipoCambio, referencia,
+              cambios: [nota, d.accion === "QUITAR" || noTrabajados <= 0 ? "se le paga el período completo" : `se descuentan ${textoDias(noTrabajados)} a salario diario`],
+            });
+            r.operaciones.push({
+              clase: CLASE_DIAS_TRABAJADOS, linea, accion: d.accion, empleadoId: emp.id,
+              dias: d.accion === "PONER" ? d.valor.toFixed(2) : null, antes: String(d.antes), despues: String(d.despues), referencia,
+            });
+          }
+        }
+      }
+    }
 
     // Horas extra del período: van primero en el archivo y en la vista previa.
     if (columnasHoras.length) {
@@ -730,6 +879,14 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       if (decision.accion === "ERROR") { error(decision.mensaje, etiquetaTipo(t)); continue; }
       if (!emp.cobra) { error("El empleado no está activo: no se le pueden poner montos.", etiquetaTipo(t)); continue; }
       if (cerrada) { error(`La planilla de este período ya está ${ESTADO_PLANILLA[planilla.estado]}: sus deducciones no se pueden cambiar.`, etiquetaTipo(t)); continue; }
+      // La ficha con «Deducir RAP» apagado no retiene RAP: lo escrito no se guarda.
+      if (esRap(t) && emp.aplicaRap === false && !decision.despues.isZero()) {
+        r.incidencias.push({
+          linea, columna: etiquetaTipo(t), severidad: "AVISO",
+          mensaje: `La ficha de ${emp.codigo} no deduce RAP (lo apagó el administrador porque cotiza en otra nómina): no se le retiene. Se ignora.`,
+        });
+        continue;
+      }
       cambiaAlgo = true;
 
       const referencia = `${emp.codigo} ${emp.nombre}, ${nombreTipo(t)}`;
@@ -741,16 +898,17 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       const notas = [`${decision.antes.isZero() ? "—" : lempiras(decision.antes)} → ${decision.despues.isZero() ? "—" : lempiras(decision.despues)}`];
       if (decision.accion === "PONER" && estado && !estado.cadaPlanilla.isZero()) {
         const fijo = lempiras(estado.cadaPlanilla);
-        notas.push(esIsr(t)
+        const deLey = esIsr(t) ? "ISR" : esRap(t) ? "RAP" : null;
+        notas.push(deLey
           ? decision.monto.isZero()
-            ? `no se retiene ISR en este período; la retención fija de ${fijo} de la ficha vuelve en el siguiente`
+            ? `no se retiene ${deLey} en este período; la retención fija de ${fijo} de la ficha vuelve en el siguiente`
             : `reemplaza sólo en este período la retención fija de ${fijo} de la ficha`
           : decision.monto.isZero()
             ? `no se cobra en este período; los ${fijo} de cada planilla vuelven en el siguiente`
             : `reemplaza sólo en este período los ${fijo} de cada planilla`);
       }
       if (decision.accion === "QUITAR" && estado && !estado.cadaPlanilla.isZero()) {
-        notas.push(esIsr(t) ? "vuelve a la retención fija de la ficha" : "vuelve a lo de cada planilla");
+        notas.push(esDeLey(t) ? "vuelve a la retención fija de la ficha" : "vuelve a lo de cada planilla");
       }
       r.previsualizacion.push({ linea, accion: tipoCambio, referencia, cambios: notas });
       r.operaciones.push({
@@ -859,15 +1017,15 @@ export function sugerirTiposNuevos(
 
 // ─── CONTEXTO DESDE LA BASE ──────────────────────────────────────────────────
 
-export async function cargarContexto(db: PrismaClient, periodo: PeriodoPlanilla, opciones: { isrManual?: boolean } = {}): Promise<ContextoMontos> {
-  const isrManual = opciones.isrManual ?? (await isrEsManual(db));
+export async function cargarContexto(db: PrismaClient, periodo: PeriodoPlanilla, opciones: ModosRetencion = {}): Promise<ContextoMontos> {
+  const [isrManual, rapManual] = await Promise.all([opciones.isrManual ?? isrEsManual(db), opciones.rapManual ?? rapEsManual(db)]);
   const [tipos, todosLosTipos, empleados, recordadas] = await Promise.all([
-    cargarTiposMatriz(db, isrManual),
+    cargarTiposMatriz(db, { isrManual, rapManual }),
     db.tipoDeduccionConfig.findMany({ select: { codigo: true, nombre: true, activo: true, esLegal: true } }),
     db.empleado.findMany({
       select: {
         id: true, codigo: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
-        sucursalId: true, departamentoId: true, tipoPlanilla: true, estado: true,
+        sucursalId: true, departamentoId: true, tipoPlanilla: true, estado: true, aplicaRap: true, fechaIngreso: true, fechaSalida: true,
       },
     }),
     leerEquivalencias(db),
@@ -876,13 +1034,18 @@ export async function cargarContexto(db: PrismaClient, periodo: PeriodoPlanilla,
   const noImportables = new Map<string, string>();
   for (const t of todosLosTipos) {
     const isr = t.codigo === CODIGO_ISR_FIJO;
+    const rap = t.codigo === CODIGO_RAP_FIJO;
+    // Con el RAP en manual, la columna del RAP de ley es la de la retención: la toma `RAP-FIJO`.
+    if (rapManual && t.esLegal && esColumnaRap(t.nombre)) continue;
     const motivo = t.esLegal
       ? `«${t.nombre}» es una deducción de ley: la calcula la planilla.`
       : isr && !isrManual
         ? MOTIVO_ISR_AUTOMATICO
-        : !t.activo ? `El tipo «${t.nombre}» está desactivado.` : null;
+        : rap && !rapManual
+          ? MOTIVO_RAP_AUTOMATICO
+          : !t.activo ? `El tipo «${t.nombre}» está desactivado.` : null;
     if (!motivo) continue;
-    const nombres = [t.codigo, t.nombre, `${t.nombre} (${t.codigo})`, ...(isr ? [ETIQUETA_ISR, ...ALIAS_ISR] : [])];
+    const nombres = [t.codigo, t.nombre, `${t.nombre} (${t.codigo})`, ...(isr ? [ETIQUETA_ISR, ...ALIAS_ISR] : []), ...(rap ? [ETIQUETA_RAP, ...ALIAS_RAP] : [])];
     for (const nombre of nombres) noImportables.set(normalizarCabecera(nombre), motivo);
   }
   const porCodigo = new Map(tipos.map((t) => [t.codigo, t.id]));
@@ -897,18 +1060,20 @@ export async function cargarContexto(db: PrismaClient, periodo: PeriodoPlanilla,
   for (const e of empleados) {
     mapa.set(e.codigo.trim().toLowerCase(), {
       id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), sucursalId: e.sucursalId, departamentoId: e.departamentoId,
-      tipoPlanilla: e.tipoPlanilla, cobra: cobran.has(e.estado),
+      tipoPlanilla: e.tipoPlanilla, cobra: cobran.has(e.estado), aplicaRap: e.aplicaRap,
     });
   }
 
   const ids = empleados.map((e) => e.id);
-  const [deducciones, planillas, baseRap, horas] = await Promise.all([
+  const [deducciones, planillas, baseRap, horas, diasFijados] = await Promise.all([
     cargarDeduccionesDelPeriodo(db, ids, tipos.map((t) => t.id), periodo),
     cargarPlanillasDelPeriodo(db, ids, periodo),
     cargarContextoBaseRap(db, ids, periodo),
     cargarHorasDelPeriodo(db, ids, periodo),
+    cargarDiasFijados(db, ids, periodo.desde, periodo.hasta),
   ]);
-  return { periodo, tipos, equivalencias, noImportables, empleados: mapa, estados: estadosDelPeriodo(deducciones, periodo), planillas, baseRap, horas };
+  const dias: DiasDelPeriodo = { fijados: diasFijados, porOmision: new Map(empleados.map((e) => [e.id, diasPorOmision(e, periodo)])) };
+  return { periodo, tipos, equivalencias, noImportables, empleados: mapa, estados: estadosDelPeriodo(deducciones, periodo), planillas, baseRap, horas, dias };
 }
 
 // ─── COLUMNAS RECORDADAS ─────────────────────────────────────────────────────
@@ -971,7 +1136,8 @@ export async function cargarPlanillasDelPeriodo(
   const lineas = await db.planillaDetalle.findMany({
     where: {
       empleadoId: { in: [...empleadoIds] },
-      planilla: { estado: { not: "ANULADA" }, fechaInicio: { lte: fecha(periodo.hasta) }, fechaFin: { gte: fecha(periodo.desde) } },
+      // La de comisiones no descuenta estas deducciones: no cierra el período de nadie.
+      planilla: { clase: "ORDINARIA", estado: { not: "ANULADA" }, fechaInicio: { lte: fecha(periodo.hasta) }, fechaFin: { gte: fecha(periodo.desde) } },
     },
     select: { empleadoId: true, planilla: { select: { estado: true } } },
   });
@@ -1114,13 +1280,14 @@ export async function aplicarHorasExtra(
   const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
   for (const o of operaciones) {
     const clave = { empleadoId_fechaInicio_fechaFin: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta) } };
-    const existe = await tx.horasExtraPeriodo.findUnique({ where: clave, select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true } });
+    const existe = await tx.horasExtraPeriodo.findUnique({ where: clave, select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true, diasTrabajados: true } });
     const valores: Record<ClaveRecargo, string | null> = {
       diurnas: existe?.diurnas?.toFixed(2) ?? null, mixtas: existe?.mixtas?.toFixed(2) ?? null,
       nocturnas: existe?.nocturnas?.toFixed(2) ?? null, feriado: existe?.feriado?.toFixed(2) ?? null,
     };
     for (const rc of RECARGOS) if (rc.clave in o.horas) valores[rc.clave] = o.horas[rc.clave] ?? null;
-    if (RECARGOS.every((rc) => valores[rc.clave] === null)) {
+    // Sin horas ni días fijados, el registro sobra: la planilla vuelve a los marcajes.
+    if (RECARGOS.every((rc) => valores[rc.clave] === null) && (existe?.diasTrabajados ?? null) === null) {
       if (existe) {
         await tx.horasExtraPeriodo.delete({ where: { id: existe.id } });
         r.quitados++;
@@ -1141,6 +1308,45 @@ export async function aplicarHorasExtra(
   return r;
 }
 
+/**
+ * Escribe los días trabajados del período. Si el registro queda sin días ni horas extra
+ * fijadas, se borra: la planilla vuelve a pagar el período completo (o lo del reloj).
+ */
+export async function aplicarDiasTrabajados(
+  tx: Prisma.TransactionClient,
+  operaciones: readonly OperacionDiasTrabajados[],
+  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">
+): Promise<ResultadoAplicacionMontos> {
+  const planillas = await cargarPlanillasDelPeriodo(tx, operaciones.map((o) => o.empleadoId), periodo);
+  const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
+  if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de este período quedó ${ESTADO_PLANILLA[cerrada.estado]}. Vuelva a subir el archivo.`);
+
+  const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
+  for (const o of operaciones) {
+    const clave = { empleadoId_fechaInicio_fechaFin: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta) } };
+    const existe = await tx.horasExtraPeriodo.findUnique({ where: clave, select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true, diasTrabajados: true } });
+    if (o.accion === "QUITAR" || o.dias === null) {
+      if (!existe || existe.diasTrabajados === null) continue;
+      const sinHoras = RECARGOS.every((rc) => existe[rc.clave] === null);
+      if (sinHoras) await tx.horasExtraPeriodo.delete({ where: { id: existe.id } });
+      else await tx.horasExtraPeriodo.update({ where: { id: existe.id }, data: { diasTrabajados: null } });
+      r.quitados++;
+      r.ids.push(existe.id);
+      continue;
+    }
+    const fila = await tx.horasExtraPeriodo.upsert({
+      where: clave,
+      update: { diasTrabajados: o.dias, origen: "IMPORTACION" },
+      create: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta), diasTrabajados: o.dias, origen: "IMPORTACION" },
+      select: { id: true },
+    });
+    if (existe?.diasTrabajados != null) r.actualizados++;
+    else r.creados++;
+    r.ids.push(fila.id);
+  }
+  return r;
+}
+
 // ─── EXPORTACIÓN ─────────────────────────────────────────────────────────────
 
 export interface EmpleadoExportable {
@@ -1154,25 +1360,40 @@ export interface EmpleadoExportable {
  * Filas del archivo, en el orden de las columnas. Las columnas con algún monto van
  * primero: con veinte tipos de deducción, las que se usan no quedan al final de la hoja.
  */
+/** La columna de los días trabajados en el archivo de montos del período. */
+export function columnaDias(tipo: PeriodoPlanilla["tipo"]): ColumnaCsv {
+  return {
+    clave: CLAVE_DIAS_COLUMNA,
+    etiqueta: ETIQUETA_DIAS,
+    descripcion: `Los días que trabajó en el período, de 0 a ${diasDelTipo(tipo)}. Viene con sus días con derecho a salario; si escribe menos, la diferencia se descuenta a salario diario. Vacía: no cambia.`,
+    formato: "monto",
+    ejemplo: String(diasDelTipo(tipo)),
+  };
+}
+
 export function armarMatriz(
   empleados: readonly EmpleadoExportable[],
   tipos: readonly TipoColumna[],
   estados: Map<string, EstadoCelda>,
-  baseRap: ContextoBaseRap | null = null
+  baseRap: ContextoBaseRap | null = null,
+  /** Con la columna de días trabajados: lo que dirá la celda de cada empleado. */
+  dias: { tipo: PeriodoPlanilla["tipo"]; valor: (empleadoId: string) => number | null } | null = null
 ): { columnas: ColumnaCsv[]; filas: string[][]; total: Money } {
   const montos = empleados.map((e) => tipos.map((t) => {
     const estado = estados.get(`${e.id}|${t.id}`);
     return estado ? totalDeCelda(estado) : CERO;
   }));
   const usados = tipos.map((_, j) => montos.some((fila) => !fila[j].isZero()));
-  // El ISR (en manual) va siempre primero: no es un descuento más.
+  // El ISR y el RAP (en manual) van siempre primero: no son un descuento más.
+  const deLey = (t: TipoColumna) => (esIsr(t) ? 2 : esRap(t) ? 1 : 0);
   const orden = tipos.map((_, j) => j).sort((a, b) =>
-    Number(esIsr(tipos[b])) - Number(esIsr(tipos[a])) || Number(usados[b]) - Number(usados[a]) || a - b);
+    deLey(tipos[b]) - deLey(tipos[a]) || Number(usados[b]) - Number(usados[a]) || a - b);
   const [codigo, nombre, departamento, ...deTipos] = columnasMatriz(orden.map((j) => tipos[j]));
-  // La base del RAP va justo después de los datos del empleado: no es una deducción más.
-  const columnas = [codigo, nombre, departamento, ...(baseRap ? [columnaBaseRap(baseRap.mes)] : []), ...deTipos];
+  // Los días y la base del RAP van justo después de los datos del empleado: no son deducciones.
+  const columnas = [codigo, nombre, departamento, ...(dias ? [columnaDias(dias.tipo)] : []), ...(baseRap ? [columnaBaseRap(baseRap.mes)] : []), ...deTipos];
   const filas = empleados.map((e, i) => [
     e.codigo, e.nombre, e.departamento,
+    ...(dias ? [dias.valor(e.id)?.toFixed(2) ?? ""] : []),
     ...(baseRap ? [valorBaseRap(baseRap, e.id)?.toFixed(2) ?? ""] : []),
     ...orden.map((j) => (montos[i][j].isZero() ? "" : montos[i][j].toFixed(2))),
   ]);
@@ -1180,11 +1401,26 @@ export function armarMatriz(
   return { columnas, filas, total: sumar(...montos.flat()) };
 }
 
+/** Lo que dicen las instrucciones de la columna de la retención RAP (también el formato de captura). */
+export const NOTA_RAP_MANUAL =
+  "«Retención RAP»: el RAP está en manual (Parámetros de ley), así que la planilla le retiene al trabajador lo que diga esta columna en vez de calcularlo; el aporte del patrono y la Reserva Laboral se siguen calculando. Vacía, no cambia; 0, no se retiene en el período. A quien no tenga nada no se le retiene RAP, y tampoco a quien tenga «Deducir RAP» apagado en su ficha.";
+
+/** Lo que dicen las instrucciones de la columna de días trabajados (también el formato de captura). */
+export function notasDias(tipo: PeriodoPlanilla["tipo"]): string[] {
+  const tope = diasDelTipo(tipo);
+  return [
+    `«Días trabajados»: los días que trabajó cada empleado en el período, de 0 a ${tope} (la ${tipo === "MENSUAL" ? "planilla mensual cuenta 30 días aunque el mes tenga 31" : tipo === "QUINCENAL" ? "quincena cuenta 15 días aunque tenga 16" : "semana cuenta 7"}). Vienen con los días con derecho a salario de cada quien: ${tope}, o menos si entró o salió en el período.`,
+    "Si escribe menos, los días que faltan se descuentan en la planilla a salario diario, en la columna de ausencias; mientras haya días escritos, las faltas del reloj de ese empleado no cuentan en este período. Las vacaciones, los feriados y los permisos con goce cuentan como trabajados. Los días de incapacidad registrados en el sistema se descuentan aparte: puede contarlos o no, no se descuentan dos veces. Medio día: 0.5.",
+  ];
+}
+
 /** Las notas de la hoja «Instrucciones». */
-export function notasMatriz(periodo: PeriodoPlanilla, baseRap: ContextoBaseRap | null = null, conIsr = false): string[] {
+export function notasMatriz(periodo: PeriodoPlanilla, baseRap: ContextoBaseRap | null = null, conIsr = false, conRap = false, conDias = false): string[] {
   const delIsr = conIsr
     ? [`«${ETIQUETA_ISR}»: el ISR está en manual (Parámetros de ley), así que la planilla retiene lo que diga esta columna en vez de calcularlo. Viene con la retención fija de la ficha, si la hay. Vacía, no cambia; 0, no se retiene en el período. A quien no tenga nada no se le retiene ISR.`]
     : [];
+  const delRap = conRap ? [NOTA_RAP_MANUAL] : [];
+  const deDias = conDias ? notasDias(periodo.tipo) : [];
   const deLaBase = baseRap
     ? [
         `«${ETIQUETA_BASE_RAP}» NO es una deducción: es lo devengado en ${nombreMes(mesAnterior(baseRap.mes))} (salario ordinario y comisiones), sobre lo que se calculan el RAP del trabajador, el del patrono y la Reserva Laboral que se descuentan en ${nombreMes(baseRap.mes)}. Vale para todas las planillas de ese mes.`,
@@ -1197,8 +1433,10 @@ export function notasMatriz(periodo: PeriodoPlanilla, baseRap: ContextoBaseRap |
     `Deducciones ${frasePeriodo(periodo, "de")} (planilla ${periodo.tipo.toLowerCase()}, ${rangoPeriodo(periodo.desde, periodo.hasta)}).`,
     "Vienen todos los empleados activos de la planilla. Cada celda es lo que se descuenta de ese tipo al empleado en el período.",
     "Al importar sólo cuentan las filas con algún monto: una fila vacía no se toca. Una celda vacía tampoco cambia nada; para no cobrar un tipo en este período, escriba 0.",
+    ...deDias,
     ...deLaBase,
     ...delIsr,
+    ...delRap,
     "Para cambiar montos, edítelos aquí y vuelva a importar el archivo en Deducciones → Importar → Montos del período, eligiendo el mismo período. Lo que no cambie no se toca, y reimportar corrige en lugar de duplicar.",
     "Si el empleado tiene una deducción de cada planilla, su monto ya está en la celda: escribir otro la reemplaza sólo en este período, sin cambiar la deducción.",
     "Las cuotas de préstamos y los descuentos a plazo también están incluidos y siguen su curso: el monto no puede ser menor que ellos.",

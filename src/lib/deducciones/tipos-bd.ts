@@ -5,15 +5,15 @@
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { CODIGO_ISR_FIJO } from "@/lib/payroll/deducciones";
+import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
 import { leerMonto } from "@/lib/formato/monto-texto";
 import { PATRON_CODIGO, esCategoriaAsignable, normalizarCodigo, type CategoriaDeduccion } from "./tipos";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
-/** IHSS, RAP, INFOP y demás de ley, y la retención fija de ISR: los maneja Parámetros de ley. */
+/** IHSS, RAP, INFOP y demás de ley, y las retenciones de ISR y RAP por período: los maneja Parámetros de ley. */
 export function esTipoDelSistema(t: { esLegal: boolean; codigo: string }): boolean {
-  return t.esLegal || t.codigo === CODIGO_ISR_FIJO;
+  return t.esLegal || t.codigo === CODIGO_ISR_FIJO || t.codigo === CODIGO_RAP_FIJO;
 }
 
 export const MOTIVO_SISTEMA = "es de ley o del sistema: se configura en Configuración → Parámetros de ley.";

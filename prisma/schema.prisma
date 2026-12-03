@@ -39,6 +39,15 @@ enum TipoPlanilla {
   MENSUAL
 }
 
+/// Qué paga la planilla. ORDINARIA: el salario de la quincena, el mes o la semana, calculado
+/// por el sistema. COMISIONES: comisiones sobre ventas que se calculan fuera (el ERP de ventas)
+/// y se importan con sus deducciones tal como vienen; el sistema no calcula nada en ella.
+/// Se habilita en Configuración (`PLANILLA_COMISIONES`); no es para todos los clientes.
+enum ClasePlanilla {
+  ORDINARIA
+  COMISIONES
+}
+
 enum EstadoPlanilla {
   BORRADOR
   CALCULADA
@@ -481,6 +490,8 @@ enum TipoImportacion {
   DEDUCCIONES
   HORAS_EXTRA
   HORARIOS
+  /// Plantilla de una planilla de comisiones: comisión y deducciones por empleado.
+  COMISIONES
 }
 
 enum EstadoLote {
@@ -1034,6 +1045,12 @@ model Planilla {
   departamentoId   String?
   departamento     Departamento?  @relation(fields: [departamentoId], references: [id], onDelete: Restrict)
   tipo             TipoPlanilla
+  /// ORDINARIA o COMISIONES (ver `ClasePlanilla`). Una de comisiones va por el MES DE PAGO
+  /// (fechaInicio y fechaFin = primer y último día de ese mes): así la retención cae en la
+  /// DMR y la constancia del mes en que se pagó. `tipo` queda MENSUAL y no se usa.
+  clase            ClasePlanilla  @default(ORDINARIA)
+  /// Sólo en las de comisiones: primer día del mes de las ventas que se pagan («Ventas de octubre»).
+  mesVentas        DateTime?      @db.Date
   estado           EstadoPlanilla @default(BORRADOR)
   fechaInicio      DateTime       @db.Date
   fechaFin         DateTime       @db.Date
@@ -1100,6 +1117,9 @@ model PlanillaDetalle {
   montoHorasExtra     Decimal       @default(0) @db.Decimal(12, 2)
   bonificaciones      Decimal       @default(0) @db.Decimal(12, 2)
   otrosIngresos       Decimal       @default(0) @db.Decimal(12, 2)
+  /// Comisión sobre ventas, sólo en una planilla de comisiones: viene de la plantilla
+  /// (C.T. Art. 361: la comisión es salario). Columna propia para el asiento y los reportes.
+  comisiones          Decimal       @default(0) @db.Decimal(12, 2)
   totalBruto          Decimal       @default(0) @db.Decimal(12, 2)
   // Deducciones empleado
   ihssEmpleado        Decimal       @default(0) @db.Decimal(12, 2) // TOTAL empleado EM+IVM
@@ -1209,6 +1229,7 @@ model BaseRapMes {
 /// sucursal: una cantidad por recargo para toda la quincena (pedido de Edbin, 2026-11-23).
 /// En la planilla de ESAS fechas cada recargo con valor REEMPLAZA lo que sumen los marcajes
 /// de ese recargo; uno en null deja lo de los marcajes. Ver `lib/payroll/horas-extra-periodo.ts`.
+/// Desde el 2026-12-02 guarda también los días trabajados del período (`dias-trabajados.ts`).
 model HorasExtraPeriodo {
   id          String   @id @default(cuid())
   empleadoId  String
@@ -1220,6 +1241,10 @@ model HorasExtraPeriodo {
   mixtas      Decimal? @db.Decimal(6, 2)
   nocturnas   Decimal? @db.Decimal(6, 2)
   feriado     Decimal? @db.Decimal(6, 2)
+  /// Días trabajados escritos en el formato de captura (2026-12-02, sin reloj): los días con
+  /// derecho a salario que faltan se descuentan como ausencia. null = lo del reloj. Sólo vale
+  /// en la planilla de estas mismas fechas.
+  diasTrabajados Decimal? @db.Decimal(5, 2)
   /// IMPORTACION (formato de captura o montos del período) o MANUAL.
   origen      String   @default("IMPORTACION")
   createdAt   DateTime @default(now())

@@ -4,7 +4,9 @@
  * sobre el salario de hoy y no sabe de comisiones ni de mes vencido. PURO.
  *
  * La base declarada de cada mes es lo devengado en ese mes (salario ordinario de sus
- * planillas) o, a mes vencido, la base con que se calculó (ver `rap-mes-vencido.ts`).
+ * planillas) o, a mes vencido, la base con que se calculó (ver `rap-mes-vencido.ts`). La
+ * comisión que ya retuvo su RAP en la planilla de comisiones se suma a la base del mes en
+ * que se pagó, vaya o no a mes vencido: ese RAP es sobre ella.
  */
 
 import { CERO, money, sumar, type Money, type MoneyInput } from "@/lib/payroll/money";
@@ -16,6 +18,8 @@ export interface LineaRapReporte {
   /** Mes de la planilla, «AAAA-MM» (por su fecha final). */
   mes: string;
   salarioBase: MoneyInput;
+  /** La comisión de la línea; sólo cuenta en la base si la línea retuvo RAP. */
+  comisiones?: MoneyInput;
   rapEmpleado: MoneyInput;
   rapEmpleador: MoneyInput;
   reservaLaboral: MoneyInput;
@@ -58,7 +62,7 @@ export function filasRapHistorico(
   baseDeMes: (empleadoId: string, mes: string) => Money | null,
   finiquitos: readonly FiniquitoRap[] = []
 ): { filas: FilaRapReporte[]; totales: Omit<FilaRapReporte, "empleadoId" | "nombre" | "rapNro"> } {
-  const porEmpleado = new Map<string, { fila: FilaRapReporte; salarioPorMes: Map<string, Money> }>();
+  const porEmpleado = new Map<string, { fila: FilaRapReporte; salarioPorMes: Map<string, Money>; comisionConRap: Money }>();
   for (const l of lineas) {
     const actual = porEmpleado.get(l.empleadoId) ?? {
       fila: {
@@ -66,6 +70,7 @@ export function filasRapHistorico(
         salario: CERO, base: CERO, rapEmpleado: CERO, rapEmpleador: CERO, reserva: CERO, total: CERO,
       },
       salarioPorMes: new Map<string, Money>(),
+      comisionConRap: CERO,
     };
     const f = actual.fila;
     f.salario = f.salario.plus(money(l.salarioBase));
@@ -73,11 +78,12 @@ export function filasRapHistorico(
     f.rapEmpleador = f.rapEmpleador.plus(money(l.rapEmpleador));
     f.reserva = f.reserva.plus(money(l.reservaLaboral));
     actual.salarioPorMes.set(l.mes, (actual.salarioPorMes.get(l.mes) ?? CERO).plus(money(l.salarioBase)));
+    if (!money(l.rapEmpleado).isZero()) actual.comisionConRap = actual.comisionConRap.plus(money(l.comisiones ?? 0));
     porEmpleado.set(l.empleadoId, actual);
   }
 
-  const filas = [...porEmpleado.values()].map(({ fila, salarioPorMes }) => {
-    let base = CERO;
+  const filas = [...porEmpleado.values()].map(({ fila, salarioPorMes, comisionConRap }) => {
+    let base = comisionConRap;
     for (const [mes, salario] of salarioPorMes) base = base.plus(baseDeMes(fila.empleadoId, mes) ?? salario);
     return { ...fila, base, total: sumar(fila.rapEmpleado, fila.rapEmpleador, fila.reserva) };
   });

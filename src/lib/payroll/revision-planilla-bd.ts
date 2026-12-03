@@ -69,6 +69,8 @@ export async function cargarRevision(
       where: {
         id: { not: planilla.id },
         tipo: planilla.tipo,
+        // Se compara contra otra ordinaria: una de comisiones paga otra cosa.
+        clase: "ORDINARIA",
         sucursalId: planilla.sucursalId,
         divisionId: planilla.divisionId,
         departamentoId: planilla.departamentoId,

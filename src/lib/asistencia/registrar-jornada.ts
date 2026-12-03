@@ -35,6 +35,8 @@ export interface JornadaManual {
 export async function planillaCerradaDelDia(empleadoId: string, fecha: Date): Promise<string | null> {
   const p = await prisma.planilla.findFirst({
     where: {
+      // La de comisiones abarca el mes pero no paga días: no cierra la asistencia.
+      clase: "ORDINARIA",
       estado: { in: ["APROBADA", "PAGADA"] },
       fechaInicio: { lte: fecha },
       fechaFin: { gte: fecha },

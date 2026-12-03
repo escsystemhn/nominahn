@@ -22,6 +22,8 @@ interface Props {
   neto: string;
   /** En una frase, lo que encontró la revisión contra la planilla anterior. */
   revision?: string;
+  /** Planilla de comisiones: no se recalcula ni cobra cuotas; se corrige subiendo otra vez la plantilla. */
+  comisiones?: boolean;
 }
 
 export default function PlanillaActions({
@@ -36,6 +38,7 @@ export default function PlanillaActions({
   empleados,
   neto,
   revision,
+  comisiones = false,
 }: Props) {
   const router = useRouter();
   const { confirmar, pedirMotivo, avisar } = useAvisos();
@@ -145,15 +148,23 @@ export default function PlanillaActions({
           <button onClick={descartar} disabled={loading} className={botonPeligro}>
             Descartar borrador
           </button>
-          <button onClick={recalcular} disabled={loading} className="btn btn-secondary">
-            Recalcular
-          </button>
+          {!comisiones && (
+            <button onClick={recalcular} disabled={loading} className="btn btn-secondary">
+              Recalcular
+            </button>
+          )}
           <button
-            onClick={() => cambiarEstado("CALCULADA", {
-              titulo: "¿Confirmar la planilla?",
-              detalle: <>{personas}, neto de {neto}. {revision && `${revision} `}Se cobrarán las cuotas de préstamos y se marcarán los bonos de evaluación. Podrá volver a borrador mientras no esté aprobada.</>,
-              accion: "Confirmar planilla",
-            }, "Planilla confirmada. Sus cuotas y bonos ya se aplicaron.")}
+            onClick={() => cambiarEstado("CALCULADA", comisiones
+              ? {
+                titulo: "¿Confirmar la planilla de comisiones?",
+                detalle: <>{personas}, neto de {neto}. Se paga lo importado de la plantilla, sin cobrar cuotas de préstamos. Podrá volver a borrador mientras no esté aprobada.</>,
+                accion: "Confirmar planilla",
+              }
+              : {
+                titulo: "¿Confirmar la planilla?",
+                detalle: <>{personas}, neto de {neto}. {revision && `${revision} `}Se cobrarán las cuotas de préstamos y se marcarán los bonos de evaluación. Podrá volver a borrador mientras no esté aprobada.</>,
+                accion: "Confirmar planilla",
+              }, comisiones ? "Planilla de comisiones confirmada." : "Planilla confirmada. Sus cuotas y bonos ya se aplicaron.")}
             disabled={loading}
             className="btn btn-primary"
           >
@@ -180,11 +191,17 @@ export default function PlanillaActions({
           )}
           {puedeCalcular && (
             <button
-              onClick={() => cambiarEstado("BORRADOR", {
-                titulo: "¿Volver a borrador?",
-                detalle: "Se devolverán las cuotas y los bonos que cobró esta planilla, y podrá recalcularla.",
-                accion: "Volver a borrador",
-              }, "La planilla volvió a borrador. Se devolvieron sus cuotas y bonos.")}
+              onClick={() => cambiarEstado("BORRADOR", comisiones
+                ? {
+                  titulo: "¿Volver a borrador?",
+                  detalle: "Podrá corregirla subiendo otra vez la plantilla.",
+                  accion: "Volver a borrador",
+                }
+                : {
+                  titulo: "¿Volver a borrador?",
+                  detalle: "Se devolverán las cuotas y los bonos que cobró esta planilla, y podrá recalcularla.",
+                  accion: "Volver a borrador",
+                }, comisiones ? "La planilla volvió a borrador." : "La planilla volvió a borrador. Se devolvieron sus cuotas y bonos.")}
               disabled={loading}
               className="btn btn-secondary"
             >

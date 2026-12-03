@@ -37,8 +37,10 @@ import { incidenciasDelPeriodo, perfilDesdeTurno, type MarcaParaAsistencia } fro
 import { leerPoliticaAsistencia } from "@/lib/asistencia/deducciones/politica-bd";
 import { CERO, money, sumar, type Money } from "./money";
 import { horasDelPeriodo, sumarMarcajes } from "./horas-extra-periodo";
-import { cargarHorasFijadas } from "./horas-extra-periodo-bd";
-import { aplicarDeducciones, CODIGO_ISR_FIJO, conMontosDelPeriodo, cuotaDelPeriodo, esMontoDelPeriodo, registrosDeAmortizacion, topesDelPeriodo, type Amortizacion } from "./deducciones";
+import { cargarDiasFijados, cargarHorasFijadas } from "./horas-extra-periodo-bd";
+import { descuentoPorDias } from "./dias-trabajados";
+import { rapEsManual } from "./rap-manual-bd";
+import { aplicarDeducciones, CODIGO_ISR_FIJO, CODIGO_RAP_FIJO, conMontosDelPeriodo, cuotaDelPeriodo, esMontoDelPeriodo, registrosDeAmortizacion, topesDelPeriodo, type Amortizacion } from "./deducciones";
 import { numeroDeQuincena, otraQuincena } from "./distribucion-quincenal";
 import { mesDe, reglaDelMes } from "./rap-mes-vencido";
 import { basesDelMesVencido, conRapEnLiquidacion, leerBaseRap } from "./rap-mes-vencido-bd";
@@ -133,6 +135,8 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
       planilla: {
         ...(p.id ? { id: { not: p.id } } : {}),
         empresaId,
+        // La de comisiones abarca el mes de pago y paga otra cosa: no ocupa los días de nadie.
+        clase: "ORDINARIA",
         estado: { in: [...ESTADOS_OCUPAN_PERIODO] as EstadoPlanillaBd[] },
         fechaInicio: { lte: hasta },
         fechaFin: { gte: desde },
@@ -185,6 +189,9 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
   // Vecinal: con el cobro ANUAL no se calcula; se descuenta sólo lo confirmado para el período.
   const cobroVecinal = await leerCobroVecinal(prisma);
   const isrPersonalizado = !isrManual && configIsr.metodo === "PERSONALIZADO";
+  // RAP MANUAL: la retención del trabajador no se calcula; se retiene lo importado para el
+  // período o lo fijo de la ficha. Lo patronal y la Reserva Laboral siguen igual.
+  const rapManual = await rapEsManual(prisma);
   const periodoIsr = indicePeriodoDelAnio(tipo as "SEMANAL" | "QUINCENAL" | "MENSUAL", hasta);
   const historialIsr = isrPersonalizado
     ? await cargarHistorialIsr(prisma, empleadoIds, hasta.getUTCFullYear(), desde)
@@ -295,6 +302,8 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
     marcajesPorEmp.set(m.empleadoId, lista);
   }
   const horasFijadas = await cargarHorasFijadas(prisma, empleadoIds, desde, hasta);
+  // Días trabajados escritos en el formato para ESTE período: reemplazan las faltas del reloj.
+  const diasFijados = await cargarDiasFijados(prisma, empleadoIds, desde, hasta);
   const extraPorEmp = new Map<string, HorasExtraPorJornada>();
   for (const id of new Set([...marcajesPorEmp.keys(), ...horasFijadas.keys()])) {
     extraPorEmp.set(id, horasDelPeriodo(sumarMarcajes(marcajesPorEmp.get(id) ?? []), horasFijadas.get(id)));
@@ -347,7 +356,6 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
       feriados: feriadosEmp,
       septimosYaDescontados: conSeptimoPrevio.has(emp.id) ? [lunesDelPeriodo] : [],
     });
-    const diasAusentes = asistencia.totales.diasAusencia;
 
     // Días CON DERECHO A SALARIO. Antes se pasaba `diasMes` fijo, de modo que
     // un empleado contratado a mitad de período cobraba el período completo.
@@ -361,12 +369,29 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
     // Nadie con cero días entra en la planilla: generaría una línea en blanco.
     if (diasPagables <= 0) continue;
 
+    // Días a cargo del IHSS en el período: se descuenta sólo el subsidio que el
+    // IHSS paga directo; la diferencia hasta el salario la paga el patrono (Art. 73).
+    const inc = descuentoIncapacidades(Number(salario), incapacidadesPorEmp.get(emp.id) ?? [], desde, hasta, parametros.ihssTope);
+
+    // Con los días trabajados escritos para el período (sin reloj), lo que falta para sus días
+    // con derecho a salario se descuenta a salario diario y el reloj no cuenta: ni faltas, ni
+    // séptimo, ni llegadas tarde. Los de incapacidad tienen su propia línea.
+    const diasEscritos = diasFijados.get(emp.id);
+    const porDias = diasEscritos === undefined
+      ? null
+      : descuentoPorDias({
+          salarioMensual: money(salario), tipo: tipo as "SEMANAL" | "QUINCENAL" | "MENSUAL",
+          diasPagables, diasTrabajados: diasEscritos, diasIncapacidad: inc.diasIhss,
+        });
+    const diasAusentes = porDias ? porDias.dias : asistencia.totales.diasAusencia;
+
     // Un monto del período reemplaza, en este período, a la deducción de cada planilla del mismo tipo.
     // El ISR importado para el período sólo vale con el ISR en manual: en automático lo
     // calcula el sistema y sólo manda la retención fija de la ficha.
-    const deEsteModo = isrManual
-      ? emp.deducciones
-      : emp.deducciones.filter((d) => !(d.tipoDeduccion.codigo === CODIGO_ISR_FIJO && esMontoDelPeriodo(d)));
+    // Igual la retención de RAP: lo importado para el período sólo vale con el RAP en manual.
+    const deEsteModo = emp.deducciones.filter((d) => !(
+      esMontoDelPeriodo(d) && ((!isrManual && d.tipoDeduccion.codigo === CODIGO_ISR_FIJO) || (!rapManual && d.tipoDeduccion.codigo === CODIGO_RAP_FIJO))
+    ));
     const todas = conMontosDelPeriodo(deEsteModo).map((d) => ({
       id: d.id,
       monto: d.monto,
@@ -384,7 +409,10 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
     const vecinalDelPeriodo = vecinalConfirmado.length
       ? sumar(...vecinalConfirmado.map((d) => cuotaDelPeriodo(d)))
       : cobroVecinal === "ANUAL" ? CERO : null;
-    const vigentes = todas.filter((d) => d.codigo !== CODIGO_ISR_FIJO && d.codigo !== CODIGO_VECINAL);
+    // La retención de RAP tampoco: va en la columna RAP. Con el RAP en manual y nada escrito, 0.
+    const rapFijo = todas.filter((d) => d.codigo === CODIGO_RAP_FIJO);
+    const rapDelPeriodo = rapFijo.length ? sumar(...rapFijo.map((d) => cuotaDelPeriodo(d))) : rapManual ? CERO : null;
+    const vigentes = todas.filter((d) => d.codigo !== CODIGO_ISR_FIJO && d.codigo !== CODIGO_VECINAL && d.codigo !== CODIGO_RAP_FIJO);
     // La AFP no lleva tope: se resuelve antes, porque baja la base del ISR.
     const afp = aplicarDeducciones(vigentes.filter((d) => d.tipo === "AFP")).afp;
 
@@ -420,10 +448,6 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
       });
     }
 
-    // Días a cargo del IHSS en el período: se descuenta sólo el subsidio que el
-    // IHSS paga directo; la diferencia hasta el salario la paga el patrono (Art. 73).
-    const inc = descuentoIncapacidades(Number(salario), incapacidadesPorEmp.get(emp.id) ?? [], desde, hasta, parametros.ihssTope);
-
     const entradaCalculo: EntradaCalculoPlanilla = {
       salarioMensual: salario,
       tipoPlanilla: tipo as "SEMANAL" | "QUINCENAL" | "MENSUAL",
@@ -435,7 +459,7 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
       bonificaciones,
       otrosIngresos: 0,
       diasAusentes,
-      descuentoAsistencia: asistencia.totales.monto,
+      descuentoAsistencia: porDias ? porDias.monto : asistencia.totales.monto,
       incapacidad: inc.descuento,
       // Primero sin las demás deducciones: lo que queda después de las de ley
       // fija los topes de los Arts. 371 y 372.
@@ -450,6 +474,7 @@ export async function calcularLineas(p: PlanillaPorCalcular): Promise<ResultadoC
       aplicaRap: emp.aplicaRap,
       quincena,
       rapMesVencido,
+      rapDelPeriodo,
       vecinalDelPeriodo,
     };
     let result = calcularPlanilla(entradaCalculo, parametros);

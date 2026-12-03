@@ -77,14 +77,21 @@ export async function cargarDevengadoDelMes(
         empleadoId: { in: [...empleadoIds] },
         planilla: { estado: { in: [...CONFIRMADAS] }, fechaFin: { gte: desde, lte: hasta } },
       },
-      select: { empleadoId: true, salarioBase: true },
+      // Las comisiones pagadas en el mes son parte de lo devengado: entran en la base
+      // del mes siguiente, como lo trabaja la empresa (la plantilla de base ya las traía).
+      // Salvo las que ya retuvieron su RAP en la planilla de comisiones (lo calcula el ERP):
+      // contarlas otra vez cobraría dos veces el RAP sobre la misma comisión.
+      select: { empleadoId: true, salarioBase: true, comisiones: true, rapEmpleado: true },
     }),
     db.planilla.count({
       where: { estado: "BORRADOR", fechaFin: { gte: desde, lte: hasta }, detalles: { some: { empleadoId: { in: [...empleadoIds] } } } },
     }),
   ]);
   const porEmpleado = new Map<string, Money>();
-  for (const l of lineas) porEmpleado.set(l.empleadoId, (porEmpleado.get(l.empleadoId) ?? CERO).plus(money(l.salarioBase)));
+  for (const l of lineas) {
+    const comision = money(l.rapEmpleado).isZero() ? money(l.comisiones) : CERO;
+    porEmpleado.set(l.empleadoId, (porEmpleado.get(l.empleadoId) ?? CERO).plus(money(l.salarioBase)).plus(comision));
+  }
   return { porEmpleado, borradores };
 }
 
@@ -166,7 +173,9 @@ export async function rapPendienteAlSalir(
   const [bases, descontado] = await Promise.all([
     basesDelMesVencido(db, [empleado.id], mes, regla),
     db.planillaDetalle.aggregate({
-      where: { empleadoId: empleado.id, planilla: { estado: { in: [...CONFIRMADAS] }, fechaFin: { gte: desde, lte: hasta } } },
+      // Sólo las ordinarias: el RAP de la planilla de comisiones es el de su comisión, no
+      // parte del que se debe sobre la base del mes.
+      where: { empleadoId: empleado.id, planilla: { clase: "ORDINARIA", estado: { in: [...CONFIRMADAS] }, fechaFin: { gte: desde, lte: hasta } } },
       _sum: { rapEmpleado: true, rapEmpleador: true, reservaLaboral: true },
     }),
   ]);

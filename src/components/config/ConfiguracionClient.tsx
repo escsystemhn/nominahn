@@ -23,6 +23,7 @@ import EmpresaConfig from "./EmpresaConfig";
 import SeguridadConfig from "./SeguridadConfig";
 import RespaldosConfig from "./RespaldosConfig";
 import LimpiarPruebasConfig from "./LimpiarPruebasConfig";
+import ModulosConfig from "./ModulosConfig";
 import IconoSeccion from "./IconoSeccion";
 import { useMenuCompacto } from "./menu-compacto";
 
@@ -89,16 +90,18 @@ interface Props {
   puedeRespaldos: boolean;
   /** Respaldos + calcular planillas con alcance total: borra planillas de prueba de cualquiera. */
   puedeLimpiarPruebas?: boolean;
+  /** Módulos opcionales encendidos en esta instalación (hoy, la planilla de comisiones). */
+  comisionesHabilitadas?: boolean;
   /** `?seccion=` de la dirección; si no existe o no se puede ver, la primera permitida. */
   seccionInicial?: string;
 }
 
-type Seccion = "empresa" | "estructura" | "parametros" | "salarios" | "asistencia" | "correo" | "sap" | "banco" | "seguridad" | "respaldos" | "pruebas" | "valores";
+type Seccion = "empresa" | "estructura" | "parametros" | "salarios" | "asistencia" | "correo" | "sap" | "banco" | "seguridad" | "respaldos" | "pruebas" | "modulos" | "valores";
 
 export default function ConfiguracionClient({
   empresa, sucursales, divisiones, departamentos, puestos, divisionesHabilitadas, jerarquiaHabilitada, salarioMinimo, configs,
   puedeVer, puedeEditar, puedeEditarEmpresa, puedeCorreo, puedeParametros, puedeSap, puedeBanco, puedeSeguridad, minutosInactividad, puedeRespaldos,
-  puedeLimpiarPruebas = false, seccionInicial,
+  puedeLimpiarPruebas = false, comisionesHabilitadas = false, seccionInicial,
 }: Props) {
   const router = useRouter();
   const { avisar } = useAvisos();
@@ -125,6 +128,8 @@ export default function ConfiguracionClient({
       { key: "seguridad", label: "Seguridad", ve: puedeSeguridad },
       { key: "respaldos", label: "Respaldos", ve: puedeRespaldos },
       { key: "pruebas", label: "Limpiar pruebas", ve: puedeLimpiarPruebas },
+      // Lo que no todos los clientes usan (la planilla de comisiones): lo enciende el administrador.
+      { key: "modulos", label: "Módulos opcionales", ve: puedeEditar },
       { key: "valores", label: "Valores internos", ve: puedeVer },
     ] },
   ];
@@ -324,6 +329,7 @@ export default function ConfiguracionClient({
       {tab === "seguridad" && puedeSeguridad && <SeguridadConfig minutosInactividad={minutosInactividad} />}
       {tab === "respaldos" && puedeRespaldos && <RespaldosConfig />}
       {tab === "pruebas" && puedeLimpiarPruebas && <LimpiarPruebasConfig />}
+      {tab === "modulos" && puedeEditar && <ModulosConfig comisiones={comisionesHabilitadas} puedeEditar={puedeEditar} />}
 
       {tab === "valores" && (
         <div className="panel overflow-hidden">

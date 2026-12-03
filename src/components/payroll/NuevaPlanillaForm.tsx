@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
+import { mesAnteriorA } from "@/lib/payroll/planilla-comisiones";
 
 interface Props {
   empresas: Array<{ id: string; nombre: string }>;
@@ -12,6 +14,11 @@ interface Props {
   departamentos: Array<{ id: string; nombre: string; sucursalId: string; divisionId: string | null }>;
   conDivisiones: boolean;
   conJerarquia: boolean;
+  /** Módulo de comisiones encendido: se puede elegir «Comisiones». */
+  conComisiones?: boolean;
+  claseInicial?: "ORDINARIA" | "COMISIONES";
+  /** «AAAA-MM» de hoy en Honduras: el mes de pago por omisión. */
+  mesActual?: string;
 }
 
 const tiposPlanilla = [
@@ -20,11 +27,20 @@ const tiposPlanilla = [
   { value: "SEMANAL", label: "Semanal", desc: "4 pagos por mes, 7 días c/u" },
 ];
 
-export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, departamentos, conDivisiones, conJerarquia }: Props) {
+export default function NuevaPlanillaForm({
+  empresas, sucursales, divisiones, departamentos, conDivisiones, conJerarquia,
+  conComisiones = false, claseInicial = "ORDINARIA", mesActual = new Date().toISOString().slice(0, 7),
+}: Props) {
   const niveles = etiquetasNiveles(conJerarquia);
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  /** La que ya existe para esa sucursal y ese mes: el error ofrece abrirla. */
+  const [existente, setExistente] = useState<string | null>(null);
+  const [clase, setClase] = useState<"ORDINARIA" | "COMISIONES">(conComisiones ? claseInicial : "ORDINARIA");
+  const deComisiones = clase === "COMISIONES";
+  // Las ventas, por omisión, del mes anterior al de pago (se pagan a mes vencido).
+  const [meses, setMeses] = useState({ pago: mesActual, ventas: mesAnteriorA(mesActual) });
   const [form, setForm] = useState({
     tipo: "MENSUAL",
     empresaId: empresas[0]?.id ?? "",
@@ -66,14 +82,27 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
     e.preventDefault();
     setLoading(true);
     setError("");
+    setExistente(null);
     try {
-      const res = await fetch("/api/planillas", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
+      const res = deComisiones
+        ? await fetch("/api/planillas/comisiones", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            empresaId: form.empresaId, sucursalId: form.sucursalId, divisionId: form.divisionId || null,
+            mesPago: meses.pago, mesVentas: meses.ventas,
+          }),
+        })
+        : await fetch("/api/planillas", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(form),
+        });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error ?? "Error al crear planilla");
+      if (!res.ok) {
+        if (typeof data.planillaId === "string") setExistente(data.planillaId);
+        throw new Error(data.error ?? "Error al crear planilla");
+      }
       router.push(`/planillas/${data.id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error al crear la planilla");
@@ -85,9 +114,40 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
   return (
     <form onSubmit={handleSubmit} className="panel space-y-5 p-6">
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</div>
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
+          {error}
+          {existente && <> <Link href={`/planillas/${existente}`} className="font-medium underline">Abrirla</Link></>}
+        </div>
       )}
 
+      {conComisiones && (
+        <div>
+          <label className="mb-2 block text-sm font-medium text-gray-700">Clase de planilla</label>
+          <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="Clase de planilla">
+            {([
+              ["ORDINARIA", "Ordinaria", "Salario, horas extra, IHSS, RAP e ISR calculados"],
+              ["COMISIONES", "Comisiones", "Montos calculados en el ERP de ventas, por plantilla"],
+            ] as const).map(([valor, titulo, desc]) => (
+              <button
+                key={valor}
+                type="button"
+                role="radio"
+                aria-checked={clase === valor}
+                data-clase={valor}
+                onClick={() => { setClase(valor); setError(""); setExistente(null); }}
+                className={`rounded-lg border-2 p-3 text-left transition-colors ${
+                  clase === valor ? "border-blue-600 bg-blue-50" : "border-gray-200 hover:border-gray-300"
+                }`}
+              >
+                <p className="text-sm font-medium">{titulo}</p>
+                <p className="mt-0.5 text-xs text-gray-500">{desc}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!deComisiones && (
       <div>
         <label className="mb-2 block text-sm font-medium text-gray-700">Tipo de planilla</label>
         <div className="grid grid-cols-3 gap-3">
@@ -106,6 +166,7 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
           ))}
         </div>
       </div>
+      )}
 
       <div>
         <label htmlFor="pl-empresa" className="mb-1 block text-sm font-medium text-gray-700">{niveles.empresaLegal}</label>
@@ -121,20 +182,23 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
       </div>
 
       <fieldset className="space-y-3">
-        <legend className="text-sm font-medium text-gray-700">Alcance</legend>
+        <legend className="text-sm font-medium text-gray-700">{deComisiones ? "Sucursal de la planilla" : "Alcance"}</legend>
         <p className="text-xs text-gray-500">
-          Vacío en un nivel = todo el nivel de arriba. Nadie puede quedar en dos planillas vigentes que cubran las mismas fechas.
+          {deComisiones
+            ? "Una planilla de comisiones por sucursal y mes. Lleva a quien venga en la plantilla; nadie puede estar en dos de comisiones del mismo mes."
+            : "Vacío en un nivel = todo el nivel de arriba. Nadie puede quedar en dos planillas vigentes que cubran las mismas fechas."}
         </p>
-        <div className={`grid gap-3 ${conDivisiones ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+        <div className={`grid gap-3 ${deComisiones ? "sm:grid-cols-2" : conDivisiones ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
           <div>
             <label htmlFor="pl-sucursal" className="mb-1 block text-xs font-medium text-gray-700">{niveles.sucursal}</label>
             <select
               id="pl-sucursal"
               value={form.sucursalId}
               onChange={(e) => setForm((f) => ({ ...f, sucursalId: e.target.value, divisionId: "", departamentoId: "" }))}
+              required={deComisiones}
               className="input"
             >
-              <option value="">{niveles.todasSucursales}</option>
+              <option value="">{deComisiones ? "Elija…" : niveles.todasSucursales}</option>
               {sucursalesEmpresa.map((s) => <option key={s.id} value={s.id}>{s.nombre}</option>)}
             </select>
           </div>
@@ -146,14 +210,15 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
                 value={form.divisionId}
                 disabled={!form.sucursalId || divisionesSucursal.length === 0}
                 onChange={(e) => setForm((f) => ({ ...f, divisionId: e.target.value, departamentoId: "" }))}
+                required={deComisiones}
                 className="input"
               >
-                <option value="">{form.sucursalId && divisionesSucursal.length === 0 ? niveles.sinDivisiones : niveles.todasDivisiones}</option>
+                <option value="">{form.sucursalId && divisionesSucursal.length === 0 ? niveles.sinDivisiones : deComisiones ? "Elija…" : niveles.todasDivisiones}</option>
                 {divisionesSucursal.map((v) => <option key={v.id} value={v.id}>{v.nombre}</option>)}
               </select>
             </div>
           )}
-          <div>
+          {!deComisiones && <div>
             <label htmlFor="pl-depto" className="mb-1 block text-xs font-medium text-gray-700">Departamento</label>
             <select
               id="pl-depto"
@@ -165,10 +230,49 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
               <option value="">Todos los departamentos</option>
               {departamentosVisibles.map((d) => <option key={d.id} value={d.id}>{d.nombre}</option>)}
             </select>
-          </div>
+          </div>}
         </div>
       </fieldset>
 
+      {deComisiones ? (
+        <>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="pl-mes-pago" className="mb-1 block text-sm font-medium text-gray-700">Mes de pago</label>
+              <input
+                id="pl-mes-pago"
+                type="month"
+                value={meses.pago}
+                onChange={(e) => {
+                  const pago = e.target.value;
+                  // Si las ventas seguían en «el mes anterior», se mueven con él.
+                  setMeses((m) => ({ pago, ventas: m.ventas === mesAnteriorA(m.pago) && pago ? mesAnteriorA(pago) : m.ventas }));
+                }}
+                required
+                className="input"
+              />
+              <p className="mt-1 text-xs text-gray-500">La retención cae en la DMR y en la constancia de este mes.</p>
+            </div>
+            <div>
+              <label htmlFor="pl-mes-ventas" className="mb-1 block text-sm font-medium text-gray-700">Ventas de</label>
+              <input id="pl-mes-ventas" type="month" value={meses.ventas} max={meses.pago || undefined}
+                onChange={(e) => setMeses((m) => ({ ...m, ventas: e.target.value }))} required className="input" />
+              <p className="mt-1 text-xs text-gray-500">Sólo como referencia: «Ventas de octubre», en el título y el comprobante.</p>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+            <p className="mb-1 font-medium">Cómo se llena</p>
+            <ul className="space-y-0.5 text-xs">
+              <li>• Se crea vacía, en borrador. Desde ella se descarga la plantilla con el personal de la sucursal.</li>
+              <li>• La plantilla lleva la comisión, el ISR y el RAP retenidos y cada deducción, como los calcula el ERP de ventas.</li>
+              <li>• No calcula nada: IHSS, INFOP e impuesto vecinal van en la planilla ordinaria. Tampoco cobra cuotas de préstamos.</li>
+              <li>• Se confirma, aprueba y paga como las demás.</li>
+            </ul>
+          </div>
+        </>
+      ) : (
+      <>
       <div className="grid grid-cols-2 gap-4">
         <div>
           <label htmlFor="pl-inicio" className="mb-1 block text-sm font-medium text-gray-700">Fecha inicio</label>
@@ -205,11 +309,13 @@ export default function NuevaPlanillaForm({ empresas, sucursales, divisiones, de
           Queda en borrador: podrá revisarla y recalcularla, y no se cobra ninguna cuota hasta confirmarla.
         </p>
       </div>
+      </>
+      )}
 
       <div className="flex gap-3 pt-2">
         <button type="button" onClick={() => router.back()} className="btn btn-secondary flex-1">Cancelar</button>
         <button type="submit" disabled={loading} className="btn btn-primary flex-1">
-          {loading ? "Calculando planilla…" : "Generar borrador"}
+          {loading ? (deComisiones ? "Creando planilla…" : "Calculando planilla…") : deComisiones ? "Crear planilla de comisiones" : "Generar borrador"}
         </button>
       </div>
     </form>

@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
 
   // Si el período ya está en una planilla cerrada, el ajuste no se aplica solo.
   const cerrada = await prisma.planillaDetalle.findFirst({
-    where: { empleadoId: d.empleadoId, planilla: { estado: { in: ["APROBADA", "PAGADA"] }, fechaInicio: { lte: d.fechaFin }, fechaFin: { gte: d.fechaInicio } } },
+    where: { empleadoId: d.empleadoId, planilla: { clase: "ORDINARIA", estado: { in: ["APROBADA", "PAGADA"] }, fechaInicio: { lte: d.fechaFin }, fechaFin: { gte: d.fechaInicio } } },
     select: { planilla: { select: { fechaInicio: true, fechaFin: true } } },
   });
   if (cerrada) avisos.push("Parte de estas fechas ya está en una planilla aprobada o pagada: esa planilla no cambia; el ajuste tendrá que hacerse a mano.");

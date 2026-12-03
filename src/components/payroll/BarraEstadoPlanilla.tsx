@@ -15,6 +15,13 @@ const SIGNIFICA: Record<string, string> = {
   PAGADA: "Pago registrado. El proceso terminó.",
 };
 
+/** En la de comisiones no hay cálculo ni cuotas: sólo lo que trae la plantilla. */
+const SIGNIFICA_COMISIONES: Record<string, string> = {
+  ...SIGNIFICA,
+  BORRADOR: "Se puede volver a llenar con otra plantilla. Todavía no se ha pagado nada.",
+  CALCULADA: "Montos revisados. Falta aprobarla.",
+};
+
 /**
  * Dónde va la planilla en su camino. Los pasos son una secuencia de verdad: cada uno
  * dice quién lo dio y cuándo, si el sistema lo registró.
@@ -24,12 +31,16 @@ export default function BarraEstadoPlanilla({
   creada,
   aprobada,
   pagada,
+  comisiones = false,
 }: {
   estado: string;
   creada: Date;
   aprobada?: { por?: string | null; el?: Date | null };
   pagada?: { por?: string | null; el?: Date | null };
+  /** Planilla de comisiones: cambia lo que significa cada paso. */
+  comisiones?: boolean;
 }) {
+  const significa = (comisiones ? SIGNIFICA_COMISIONES : SIGNIFICA)[estado];
   const actual = PASOS.findIndex((p) => p.estado === estado);
   const detalle: Record<string, string | undefined> = {
     BORRADOR: `Generada el ${formatDate(creada)}`,
@@ -70,7 +81,7 @@ export default function BarraEstadoPlanilla({
           );
         })}
       </ol>
-      {SIGNIFICA[estado] && <p className="mt-3 text-sm text-gray-600">{SIGNIFICA[estado]}</p>}
+      {significa && <p className="mt-3 text-sm text-gray-600">{significa}</p>}
     </nav>
   );
 }

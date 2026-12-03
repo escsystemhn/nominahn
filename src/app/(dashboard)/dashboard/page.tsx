@@ -16,6 +16,7 @@ import { pendientesDeRespaldos } from "@/lib/respaldos/alertas";
 import { ubicarPostgres } from "@/lib/respaldos/respaldos-bd";
 import { claveDePeriodo, nombreDePeriodo } from "@/lib/payroll/planillas-por-periodo";
 import { ETIQUETA_TIPO_PLANILLA, frasePeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
+import { nombreMes } from "@/lib/payroll/planilla-comisiones";
 
 export const metadata = { title: "Inicio" };
 
@@ -89,7 +90,7 @@ export default async function DashboardPage() {
     empleado: { AND: [{ estado: { not: "INACTIVO" as const } }, filtroEmpleados(alcance)] },
   };
 
-  const [empleados, activos, marcajesHoy, permisosPendientes, abiertas, periodosRecientes, prestamosPendientes, contratos, totalContratos, erroresSap, sinGenerar] =
+  const [empleados, activos, marcajesHoy, permisosPendientes, abiertasBD, periodosRecientes, prestamosPendientes, contratos, totalContratos, erroresSap, sinGenerar] =
     await Promise.all([
       veEmpleados ? prisma.empleado.count({ where: conAlcance({}, alcance) }) : null,
       veEmpleados ? prisma.empleado.count({ where: conAlcance({ estado: "ACTIVO" }, alcance) }) : null,
@@ -102,14 +103,15 @@ export default async function DashboardPage() {
             // Sólo las que puede resolver: las que incluyen gente fuera de su alcance no le tocan.
             where: { estado: { in: ["BORRADOR", "CALCULADA", "APROBADA"] }, ...filtroPlanillasCompletas(alcance) },
             orderBy: { fechaFin: "desc" },
-            select: { id: true, estado: true, totalNeto: true, tipo: true, fechaInicio: true, fechaFin: true },
+            select: { id: true, estado: true, totalNeto: true, tipo: true, clase: true, fechaInicio: true, fechaFin: true },
           })
         : [],
       // Los últimos períodos de pago (fase 3): cada uno reúne las planillas de sus sucursales.
       vePlanillas
         ? prisma.planilla.groupBy({
             by: ["tipo", "fechaInicio", "fechaFin"],
-            where: { AND: [filtroPlanillas(alcance), { estado: { not: "ANULADA" } }] },
+            // Las de comisiones no son un período de pago: tienen su pestaña en Planillas.
+            where: { AND: [filtroPlanillas(alcance), { estado: { not: "ANULADA" }, clase: "ORDINARIA" }] },
             orderBy: [{ fechaInicio: "desc" }, { fechaFin: "desc" }],
             take: 5,
           })
@@ -141,7 +143,7 @@ export default async function DashboardPage() {
 
   // Las planillas de esos períodos, con sus montos (con alcance limitado, la suma de las personas que alcanza).
   const delosPeriodos = periodosRecientes.length === 0 ? [] : await prisma.planilla.findMany({
-    where: { AND: [filtroPlanillas(alcance), { estado: { not: "ANULADA" } }, { OR: periodosRecientes.map((p) => ({ tipo: p.tipo, fechaInicio: p.fechaInicio, fechaFin: p.fechaFin })) }] },
+    where: { AND: [filtroPlanillas(alcance), { estado: { not: "ANULADA" }, clase: "ORDINARIA" }, { OR: periodosRecientes.map((p) => ({ tipo: p.tipo, fechaInicio: p.fechaInicio, fechaFin: p.fechaFin })) }] },
     select: { id: true, tipo: true, fechaInicio: true, fechaFin: true, estado: true, totalBruto: true, totalDeducciones: true, totalNeto: true },
   });
   const visibles = await totalesVisibles(prisma, alcance, delosPeriodos.map((p) => p.id));
@@ -164,6 +166,8 @@ export default async function DashboardPage() {
     };
   });
 
+  // La de comisiones va a su pestaña («?tipo=COMISIONES»), no a la de su frecuencia.
+  const abiertas = abiertasBD.map((p) => ({ ...p, tipo: p.clase === "COMISIONES" ? "COMISIONES" : p.tipo }));
   // Una sola: directo a ella. Varias: al período (o a la frecuencia), con ese estado.
   const destinoPlanillas = (estado: string, lista: Array<{ id: string; tipo: string }>) => {
     if (lista.length === 1) return `/planillas/${lista[0].id}`;
@@ -174,6 +178,7 @@ export default async function DashboardPage() {
   const periodoDe = (lista: typeof abiertas) => {
     const claves = new Set(lista.map((p) => claveDePeriodo({ tipo: p.tipo, desde: dia(p.fechaInicio), hasta: dia(p.fechaFin) })));
     if (claves.size !== 1) return `De ${plural(claves.size, "período", "períodos")}. `;
+    if (lista[0].tipo === "COMISIONES") return `Comisiones pagadas en ${nombreMes(dia(lista[0].fechaInicio).slice(0, 7))}. `;
     const p = { tipo: lista[0].tipo as TipoPlanillaPeriodo, desde: dia(lista[0].fechaInicio), hasta: dia(lista[0].fechaFin) };
     const frase = frasePeriodo(p, "de");
     return `${frase.charAt(0).toUpperCase()}${frase.slice(1)}. `;
