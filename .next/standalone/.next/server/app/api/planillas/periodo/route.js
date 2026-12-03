@@ -13,7 +13,7 @@ R.c("server/chunks/[root-of-the-server]__1v1-l-83czzsr._.js")
 R.c("server/chunks/_0ja606m7k78w9._.js")
 R.c("server/chunks/[root-of-the-server]__0xhtznaza_mk6._.js")
 R.c("server/chunks/src_lib_auth_permisos_ts_1q6awep75sc0c._.js")
-R.c("server/chunks/src_lib_0c9uuhlfrl-dv._.js")
+R.c("server/chunks/src_lib_0z1baaj6860iw._.js")
 R.c("server/chunks/_next-internal_server_app_api_planillas_periodo_route_actions_02z0v350fqb41.js")
 R.m(24004)
 module.exports=R.m(24004).exports

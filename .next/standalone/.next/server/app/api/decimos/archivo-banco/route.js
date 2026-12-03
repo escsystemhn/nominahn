@@ -1,5 +1,5 @@
 var R=require("../../../../chunks/[turbopack]_runtime.js")("server/app/api/decimos/archivo-banco/route.js")
-R.c("server/chunks/_1kdaw2y0268xe._.js")
+R.c("server/chunks/_1-73q7zivhimd._.js")
 R.c("server/chunks/src_lib_auth_guard_ts_0jr6hl0m1so3k._.js")
 R.c("server/chunks/_155yc-ervm8zl._.js")
 R.c("server/chunks/src_lib_payroll_0dqectex2wm0e._.js")

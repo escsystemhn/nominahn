@@ -1,0 +1,3 @@
+module.exports=[80473,e=>{"use strict";var s=e.i(62810);e.s(["z",0,s])},6033,e=>{"use strict";var s=e.i(62810);e.s(["z",0,s])},40561,e=>{"use strict";var s=e.i(62810);e.s(["z",0,s])},17004,e=>{"use strict";let s="PLANILLA_COMISIONES";async function i(e){let i=await e.configuracionSistema.findUnique({where:{clave:s},select:{valor:!0}});return i?.valor.trim().toLowerCase()==="true"}async function t(e,i){let t=i?"true":"false";await e.configuracionSistema.upsert({where:{clave:s},update:{valor:t},create:{clave:s,valor:t,descripcion:"Planilla de comisiones: comisiones sobre ventas y sus deducciones, importadas por plantilla"}})}e.s(["X",0,s,"Q",0,i,"y",0,t])}];
+
+//# sourceMappingURL=_1-ubpefk6v58n._.js.map

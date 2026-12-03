@@ -1,5 +1,5 @@
 var R=require("../../../../../chunks/[turbopack]_runtime.js")("server/app/api/biometrico/dispositivos/[id]/route.js")
-R.c("server/chunks/_0if5_cbkf38he._.js")
+R.c("server/chunks/_0rot5-atnq0m6._.js")
 R.c("server/chunks/src_lib_auth_guard_ts_0jr6hl0m1so3k._.js")
 R.c("server/chunks/_043i7o-p2_6a5._.js")
 R.c("server/chunks/[root-of-the-server]__0xhtznaza_mk6._.js")

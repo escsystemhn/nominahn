@@ -1,0 +1,3 @@
+module.exports=[17004,e=>{"use strict";let a="PLANILLA_COMISIONES";async function i(e){let i=await e.configuracionSistema.findUnique({where:{clave:a},select:{valor:!0}});return i?.valor.trim().toLowerCase()==="true"}async function t(e,i){let t=i?"true":"false";await e.configuracionSistema.upsert({where:{clave:a},update:{valor:t},create:{clave:a,valor:t,descripcion:"Planilla de comisiones: comisiones sobre ventas y sus deducciones, importadas por plantilla"}})}e.s(["X",0,a,"Q",0,i,"y",0,t])}];
+
+//# sourceMappingURL=src_lib_payroll_comisiones-config_ts_0acio5l7n8jmd._.js.map

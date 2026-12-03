@@ -9,7 +9,7 @@ R.c("server/chunks/[root-of-the-server]__1v1-l-83czzsr._.js")
 R.c("server/chunks/_18b73wcadgig1._.js")
 R.c("server/chunks/_1sdzreve3g3gi._.js")
 R.c("server/chunks/_0uge-45oizyzp._.js")
-R.c("server/chunks/[root-of-the-server]__1ah12jtj5uewh._.js")
+R.c("server/chunks/[root-of-the-server]__0na51evfy23kq._.js")
 R.c("server/chunks/_next-internal_server_app_api_configuracion_correo_route_actions_0ojmiy55b_o96.js")
 R.m(26566)
 module.exports=R.m(26566).exports

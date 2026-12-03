@@ -503,6 +503,22 @@
       "namedRegex": "^/api/planillas/(?<nxtPid>[^/]+?)/archivo\\-banco(?:/)?$"
     },
     {
+      "page": "/api/planillas/[id]/comisiones",
+      "regex": "^/api/planillas/([^/]+?)/comisiones(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/planillas/(?<nxtPid>[^/]+?)/comisiones(?:/)?$"
+    },
+    {
+      "page": "/api/planillas/[id]/comisiones/confirmar",
+      "regex": "^/api/planillas/([^/]+?)/comisiones/confirmar(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/planillas/(?<nxtPid>[^/]+?)/comisiones/confirmar(?:/)?$"
+    },
+    {
       "page": "/api/planillas/[id]/email",
       "regex": "^/api/planillas/([^/]+?)/email(?:/)?$",
       "routeKeys": {
@@ -799,6 +815,12 @@
       "namedRegex": "^/api/configuracion/limpiar\\-pruebas(?:/)?$"
     },
     {
+      "page": "/api/configuracion/modulos",
+      "regex": "^/api/configuracion/modulos(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/configuracion/modulos(?:/)?$"
+    },
+    {
       "page": "/api/configuracion/parametros",
       "regex": "^/api/configuracion/parametros(?:/)?$",
       "routeKeys": {},
@@ -833,6 +855,12 @@
       "regex": "^/api/configuracion/parametros/rap\\-base(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/configuracion/parametros/rap\\-base(?:/)?$"
+    },
+    {
+      "page": "/api/configuracion/parametros/rap-modo",
+      "regex": "^/api/configuracion/parametros/rap\\-modo(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/configuracion/parametros/rap\\-modo(?:/)?$"
     },
     {
       "page": "/api/configuracion/parametros/vecinal",
@@ -1367,6 +1395,12 @@
       "regex": "^/api/planillas/archivo\\-banco(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/planillas/archivo\\-banco(?:/)?$"
+    },
+    {
+      "page": "/api/planillas/comisiones",
+      "regex": "^/api/planillas/comisiones(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/planillas/comisiones(?:/)?$"
     },
     {
       "page": "/api/planillas/comprobantes",

@@ -1,7 +1,7 @@
 var R=require("../../../../chunks/[turbopack]_runtime.js")("server/app/api/horarios/planes/route.js")
 R.c("server/chunks/src_lib_organizacion_puestos_ts_03x7pdzjzfs1x._.js")
 R.c("server/chunks/src_lib_auth_guard_ts_0jr6hl0m1so3k._.js")
-R.c("server/chunks/_0po2gd_min4-x._.js")
+R.c("server/chunks/_0lpkxggxmzg9k._.js")
 R.c("server/chunks/src_lib_auth_permisos_ts_1q6awep75sc0c._.js")
 R.c("server/chunks/_043i7o-p2_6a5._.js")
 R.c("server/chunks/[root-of-the-server]__0xhtznaza_mk6._.js")
