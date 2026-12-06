@@ -1,12 +1,32 @@
 /**
- * Vista en pantalla del texto de un documento: párrafos y `**negrita**`, igual
- * que el PDF, y la tabla de la constancia con ingresos (`bloques.ts`). Las líneas
- * para llenar a mano se resaltan para que se vean.
+ * Vista en pantalla de un documento: el membrete (empresa, sucursal, dirección y RTN),
+ * párrafos y `**negrita**`, igual que el PDF, y la tabla de la constancia con ingresos
+ * (`bloques.ts`). Las líneas para llenar a mano se resaltan para que se vean.
  */
 
 import { Fragment } from "react";
 import { LINEA_VACIA } from "@/lib/documentos/plantillas";
 import { bloques, type TablaDoc } from "@/lib/documentos/bloques";
+import type { EncabezadoDoc } from "@/lib/documentos/emision";
+
+/** El mismo membrete del PDF (`pdf.ts` → `membrete`): así se ve la sucursal antes de emitir. */
+function Membrete({ e }: { e: EncabezadoDoc }) {
+  const contacto = [e.rtn ? `RTN ${e.rtn}` : null, e.telefono ? `Tel. ${e.telefono}` : null, e.email].filter(Boolean).join("   ");
+  return (
+    <header className="mb-5 border-b border-[#0D2B38] pb-2" data-membrete>
+      {e.logo && (
+        // eslint-disable-next-line @next/next/no-img-element -- data URL pequeño, no pasa por el optimizador
+        <img src={e.logo} alt="" className="mb-2 max-h-12 max-w-40 object-contain" />
+      )}
+      <p className="text-[15px] font-semibold leading-tight text-[#0D2B38]" data-membrete-empresa>{e.nombre}</p>
+      {e.ubicacion.map((l) => (
+        <p key={l} className="mt-0.5 text-[12px] font-semibold text-[#0D2B38]" data-membrete-ubicacion>{l}</p>
+      ))}
+      {e.direccion && <p className="mt-0.5 text-[11px] text-gray-500">{e.direccion}</p>}
+      {contacto && <p className="whitespace-pre text-[11px] text-gray-500">{contacto}</p>}
+    </header>
+  );
+}
 
 function linea(texto: string, k: string) {
   const partes = texto.split(/(\*\*[^*]+\*\*|_{10})/g).filter((p) => p !== "");
@@ -53,10 +73,11 @@ function Tabla({ tabla }: { tabla: TablaDoc }) {
   );
 }
 
-export default function TextoDocumento({ titulo, texto }: { titulo?: string; texto: string }) {
+export default function TextoDocumento({ titulo, texto, encabezado }: { titulo?: string; texto: string; encabezado?: EncabezadoDoc | null }) {
   return (
     <article className="rounded-md border border-gray-200 bg-white px-6 py-5 text-[13px] leading-relaxed text-gray-800">
-      {titulo && <h3 className="mb-4 text-center text-sm font-semibold uppercase tracking-wide text-gray-900">{titulo}</h3>}
+      {encabezado && <Membrete e={encabezado} />}
+      {titulo &&<h3 className="mb-4 text-center text-sm font-semibold uppercase tracking-wide text-gray-900">{titulo}</h3>}
       {bloques(texto).map((b, i) =>
         b.tipo === "tabla" ? (
           <Tabla key={i} tabla={b.tabla} />

@@ -16,6 +16,7 @@ import EstadoVacio from "@/components/ui/EstadoVacio";
 import { formatDateTime } from "@/lib/utils";
 import { etiquetaVariable, type VariableDoc } from "@/lib/documentos/plantillas";
 import TextoDocumento from "./TextoDocumento";
+import type { EncabezadoDoc } from "@/lib/documentos/emision";
 import CampoEmpleado, { rutaBuscarEmpleado, useEmpleadoElegido, type EmpleadoBuscado } from "./CampoEmpleado";
 
 interface Plantilla {
@@ -46,7 +47,7 @@ interface Emitido {
   empleado: { id: string; codigo: string; primerNombre: string; segundoNombre: string | null; primerApellido: string; segundoApellido: string | null };
 }
 
-interface Vista { titulo: string; texto: string; faltantes: string[]; desconocidas: string[]; bloqueo?: string | null }
+interface Vista { titulo: string; texto: string; faltantes: string[]; desconocidas: string[]; bloqueo?: string | null; encabezado?: EncabezadoDoc | null; aviso?: string | null }
 
 type Tab = "emitir" | "historial" | "plantillas";
 
@@ -248,6 +249,11 @@ function Emitir({
                 {vista.bloqueo}
               </p>
             )}
+            {vista.aviso && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-aviso-sucursal>
+                {vista.aviso}
+              </p>
+            )}
             {vista.faltantes.length > 0 && (
               <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                 El expediente no tiene: {vista.faltantes.map(etiquetaVariable).join(", ")}. Quedan como línea para llenar a mano, o complete el expediente y vuelva a generar la vista previa.
@@ -258,7 +264,7 @@ function Emitir({
                 La plantilla usa variables que no existen: {vista.desconocidas.join(", ")}. Corríjala antes de emitir.
               </p>
             )}
-            <TextoDocumento titulo={vista.titulo} texto={vista.texto} />
+            <TextoDocumento titulo={vista.titulo} texto={vista.texto} encabezado={vista.encabezado} />
           </div>
         )}
       </section>
@@ -558,8 +564,9 @@ function Plantillas({
             <div className="space-y-2">
               {vista.desconocidas.length > 0 && <p className="text-sm text-red-700">Variables que no existen: {vista.desconocidas.join(", ")}</p>}
               {vista.bloqueo && <p className="text-sm text-red-700">{vista.bloqueo}</p>}
+              {vista.aviso && <p className="text-sm text-amber-800">{vista.aviso}</p>}
               {vista.faltantes.length > 0 && <p className="text-sm text-amber-800">Sin dato para este empleado: {vista.faltantes.map(etiquetaVariable).join(", ")}</p>}
-              <TextoDocumento titulo={vista.titulo} texto={vista.texto} />
+              <TextoDocumento titulo={vista.titulo} texto={vista.texto} encabezado={vista.encabezado} />
             </div>
           )}
         </section>
