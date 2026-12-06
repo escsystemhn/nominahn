@@ -135,8 +135,8 @@ describe("el formato de captura", () => {
     hoja.getCell(9, 4).value = 750;   // 010001, Coop. AUDI: de 500 a 750
     hoja.getCell(14, 6).value = 300;  // 010003, Vales: nuevo
     hoja.getCell(10, 3).value = 0;    // 010114, ISR: no se retiene este período
-    // Como al guardar en Excel: las fórmulas llevan su resultado.
-    for (const [r, c] of [[11, 4], [15, 6], [17, 4]]) hoja.getCell(r, c).value = { formula: (hoja.getCell(r, c).value as { formula: string }).formula, result: 1 };
+    // Como al guardar en Excel: las fórmulas llevan su resultado (el subtotal del departamento y el total).
+    for (const [r, c, total] of [[11, 4, 750], [15, 6, 300], [17, 4, 750]]) hoja.getCell(r, c).value = { formula: (hoja.getCell(r, c).value as { formula: string }).formula, result: total };
     const lectura = await xlsxATexto(new Uint8Array(await libro.xlsx.writeBuffer()));
     if (!lectura.ok) throw new Error(lectura.error);
     const r = validarMontos(lectura.texto, contexto(), () => true);
@@ -145,6 +145,20 @@ describe("el formato de captura", () => {
     // Las filas «Total» se ignoran sin aviso: dicen lo que son.
     expect(r.filasTotales).toBe(3);
     expect(r.incidencias).toEqual([]);
+    // Y cuadran con lo que suman las filas de empleados.
+    expect(r.totalesColumnas.filter((c) => c.cuadra !== null).map((c) => `${c.cabecera}|${c.total}|${c.cuadra}`)).toEqual(["Coop. AUDI (COOP-AUDI)|750.00|true", "Vales (VALES)|300.00|true"]);
+  });
+
+  it("si un total de Excel no cuadra con las filas (se tecleó encima, o falta una fila), avisa", async () => {
+    const libro = await leerLibro(await construirFormato(datos()));
+    const hoja = libro.getWorksheet("Deducciones")!;
+    hoja.getCell(9, 4).value = 750;
+    for (const [r, c, total] of [[11, 4, 7500], [17, 4, 7500]]) hoja.getCell(r, c).value = { formula: (hoja.getCell(r, c).value as { formula: string }).formula, result: total };
+    const lectura = await xlsxATexto(new Uint8Array(await libro.xlsx.writeBuffer()));
+    if (!lectura.ok) throw new Error(lectura.error);
+    const r = validarMontos(lectura.texto, contexto(), () => true);
+    expect(r.incidencias.map((i) => `${i.severidad}|${i.columna}`)).toEqual(["AVISO|Coop. AUDI (COOP-AUDI)"]);
+    expect(r.incidencias[0].mensaje).toMatch(/faltan L\s?6,750\.00/);
   });
 });
 
@@ -344,9 +358,9 @@ describe("el formato por grupo", () => {
     libro.getWorksheet("Quincenal")!.getCell(22, 4).value = 150;  // 020004, Coop. AUDI: de 100 a 150
     libro.getWorksheet("Mensual")!.getCell(10, 6).value = 400;    // 010500, Vales: nuevo
     // Como al guardar en Excel: las fórmulas de los totales llevan su resultado.
-    for (const [hoja, r, c] of [["Quincenal", 25, 4], ["Quincenal", 27, 4], ["Mensual", 13, 6], ["Mensual", 15, 6]] as const) {
+    for (const [hoja, r, c, total] of [["Quincenal", 25, 4, 150], ["Quincenal", 27, 4, 650], ["Mensual", 13, 6, 400], ["Mensual", 15, 6, 400]] as const) {
       const celda = libro.getWorksheet(hoja)!.getCell(r, c);
-      celda.value = { formula: (celda.value as { formula: string }).formula, result: 1 };
+      celda.value = { formula: (celda.value as { formula: string }).formula, result: total };
     }
     const hojas = await hojasDelLibro(new Uint8Array(await libro.xlsx.writeBuffer()));
     const ops = hojas.map((h) => {

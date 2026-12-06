@@ -97,6 +97,8 @@ export async function POST(req: NextRequest) {
   const suma = (k: "nuevos" | "cambian" | "seQuitan" | "sinCambio" | "sinMontos" | "totalFilas") => partes.reduce((n, { r }) => n + r[k], 0);
   const desconocidas = [...new Set(partes.flatMap(({ r }) => r.columnasDesconocidas))];
   const columnasLeidas = [...new Map(partes.flatMap(({ r }) => r.columnasLeidas).map((c) => [c.cabecera, c])).values()];
+  // Totales de control, por hoja en el libro por grupo: cada hoja es otra planilla.
+  const totalesColumnas = partes.flatMap(({ hoja, r }) => r.totalesColumnas.map((c) => deHoja(c, hoja)));
   const tiposNuevos = sugerirTiposNuevos(
     porGrupo ? hojaUnida(partes, desconocidas) : partes[0].r.hoja ?? partes[0].texto,
     desconocidas,
@@ -175,6 +177,7 @@ export async function POST(req: NextRequest) {
     tiposNuevos,
     columnasLeidas,
     tiposExistentes,
+    totalesColumnas: totalesColumnas.length ? totalesColumnas : undefined,
   };
   return NextResponse.json(informe);
 }

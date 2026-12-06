@@ -17,6 +17,19 @@ import { MAX_DIAS_CON_EXTRA_SEMANA, MAX_ORDINARIA_MAS_EXTRA_H } from "@/lib/hora
 /** A partir de este cambio en el neto de una persona, vale la pena mirarla de cerca. */
 export const CAMBIO_GRANDE = 0.25;
 
+/**
+ * Un descuento que se multiplica (o se divide) por esto frente a la planilla anterior, y
+ * cambia al menos `DIFERENCIA_MINIMA_DEDUCCION`, parece un error de dedo: 5,000 por 500.
+ */
+export const VECES_DEDUCCION = 3;
+export const DIFERENCIA_MINIMA_DEDUCCION = 500;
+
+/** Lo que se le descontó de un tipo en la línea. */
+export interface DeduccionRevision {
+  nombre: string;
+  monto: MoneyInput;
+}
+
 export interface LineaRevision {
   empleadoId: string;
   nombre: string;
@@ -28,6 +41,11 @@ export interface LineaRevision {
   salarioNeto: MoneyInput;
   tieneCuenta: boolean;
   tieneCorreo: boolean;
+  /**
+   * Lo descontado por tipo, por código. Sin el dato (una línea calculada antes de que se
+   * guardara), no se compara tipo por tipo.
+   */
+  porTipo?: Record<string, DeduccionRevision> | null;
 }
 
 export interface PartidaPuente {
@@ -52,11 +70,17 @@ export interface CambioPersona {
 export interface PuntoRevision {
   clave:
     | "neto-cero" | "deducciones-altas" | "cambio-grande" | "jornada-maxima" | "sin-cuenta" | "sin-correo"
+    // Por tipo de deducción, frente a la anterior: «deduccion-nueva» es sólo informativo.
+    | "deduccion-multiplicada" | "deduccion-cambia-de-persona" | "deduccion-nueva"
     // RAP a mes vencido (`rap-mes-vencido-bd.ts`): «rap-nuevos» y «rap-liquidacion» son sólo informativos.
     | "rap-sin-base" | "rap-borrador" | "rap-nuevos" | "rap-liquidacion";
   titulo: string;
-  personas: Array<{ empleadoId: string; nombre: string }>;
+  /** `detalle`: qué mirar de esa persona («Cooperativa: L 5,000.00, antes L 500.00»). */
+  personas: Array<{ empleadoId: string; nombre: string; detalle?: string }>;
 }
+
+/** Los puntos que sólo informan: no cuentan como «por revisar». */
+export const PUNTOS_INFORMATIVOS: ReadonlySet<PuntoRevision["clave"]> = new Set(["sin-correo", "deduccion-nueva", "rap-nuevos", "rap-liquidacion"]);
 
 export interface RevisionPlanilla {
   hayAnterior: boolean;
@@ -132,6 +156,73 @@ export function excesosDeJornada(dias: DiaJornada[]): Set<string> {
   return exceden;
 }
 
+type Persona = PuntoRevision["personas"][number];
+
+/** Junta los detalles de una misma persona en una sola entrada. */
+function porPersona(entradas: ReadonlyArray<{ l: LineaRevision; detalle: string }>): Persona[] {
+  const juntas = new Map<string, Persona>();
+  for (const { l, detalle } of entradas) {
+    const p = juntas.get(l.empleadoId);
+    if (p) p.detalle = `${p.detalle}; ${detalle}`;
+    else juntas.set(l.empleadoId, { empleadoId: l.empleadoId, nombre: l.nombre, detalle });
+  }
+  return [...juntas.values()];
+}
+
+/**
+ * Cada descuento, tipo por tipo, frente a la planilla anterior, de quienes estaban en las
+ * dos con el detalle guardado. Es lo que se equivoca al llenar la plantilla a mano:
+ *   - multiplicados: un monto `VECES_DEDUCCION` veces mayor o menor (5,000 por 500);
+ *   - que cambian de persona: el mismo tipo y el mismo monto que deja de tener alguien que
+ *     sigue en la planilla aparece en otra persona que no lo tenía (la fila de al lado);
+ *   - nuevos: sólo para saberlo.
+ */
+export function revisarPorTipo(actual: readonly LineaRevision[], previas: ReadonlyMap<string, LineaRevision>): {
+  multiplicadas: Persona[];
+  cambianDePersona: Persona[];
+  nuevas: Persona[];
+} {
+  // En decimal.js el 0 es «positivo» (`isPositive`): aquí se compara contra 0.
+  type Cobro = { l: LineaRevision; codigo: string; nombre: string; monto: Money };
+  const multiplicadas: Array<{ l: LineaRevision; detalle: string }> = [];
+  const nuevos: Cobro[] = [];
+  const quitados: Cobro[] = [];
+  for (const l of actual) {
+    const p = previas.get(l.empleadoId);
+    if (!p || !l.porTipo || !p.porTipo) continue;
+    for (const [codigo, d] of Object.entries(l.porTipo)) {
+      const ahora = money(d.monto);
+      if (!ahora.greaterThan(0)) continue;
+      const antes = p.porTipo[codigo] ? money(p.porTipo[codigo].monto) : CERO;
+      if (!antes.greaterThan(0)) { nuevos.push({ l, codigo, nombre: d.nombre, monto: ahora }); continue; }
+      const [menor, mayor] = antes.lessThan(ahora) ? [antes, ahora] : [ahora, antes];
+      if (mayor.greaterThanOrEqualTo(menor.times(VECES_DEDUCCION)) && mayor.minus(menor).greaterThanOrEqualTo(DIFERENCIA_MINIMA_DEDUCCION)) {
+        multiplicadas.push({ l, detalle: `${d.nombre}: ${formatCurrency(ahora)}, antes ${formatCurrency(antes)}` });
+      }
+    }
+    for (const [codigo, d] of Object.entries(p.porTipo)) {
+      const antes = money(d.monto);
+      if (!antes.greaterThan(0) || money(l.porTipo[codigo]?.monto ?? 0).greaterThan(0)) continue;
+      quitados.push({ l, codigo, nombre: d.nombre, monto: antes });
+    }
+  }
+
+  // El mismo tipo y el mismo monto, de una persona que lo deja a otra que no lo tenía.
+  const usados = new Set<number>();
+  const cambian: Array<{ l: LineaRevision; detalle: string }> = [];
+  const soloNuevos: Array<{ l: LineaRevision; detalle: string }> = [];
+  for (const n of nuevos) {
+    const j = quitados.findIndex((q, i) => !usados.has(i) && q.codigo === n.codigo && q.l.empleadoId !== n.l.empleadoId && q.monto.equals(n.monto));
+    if (j >= 0) {
+      usados.add(j);
+      cambian.push({ l: n.l, detalle: `${n.nombre} de ${formatCurrency(n.monto)}: no lo tenía, y es el mismo que dejó de tener ${quitados[j].l.nombre}` });
+    } else {
+      soloNuevos.push({ l: n.l, detalle: `${n.nombre}, ${formatCurrency(n.monto)}` });
+    }
+  }
+  return { multiplicadas: porPersona(multiplicadas), cambianDePersona: porPersona(cambian), nuevas: porPersona(soloNuevos) };
+}
+
 export function revisarPlanilla(
   actual: LineaRevision[],
   anterior: LineaRevision[] | null,
@@ -191,7 +282,8 @@ export function revisarPlanilla(
   }
 
   const quien = (l: LineaRevision) => ({ empleadoId: l.empleadoId, nombre: l.nombre });
-  const candidatos: Array<[PuntoRevision["clave"], string, Array<{ empleadoId: string; nombre: string }>]> = [
+  const porTipo = hayAnterior ? revisarPorTipo(actual, previas) : { multiplicadas: [], cambianDePersona: [], nuevas: [] };
+  const candidatos: Array<[PuntoRevision["clave"], string, Persona[]]> = [
     ["neto-cero", "Neto en cero o negativo", actual.filter((l) => !money(l.salarioNeto).isPositive() || money(l.salarioNeto).isZero()).map(quien)],
     [
       "deducciones-altas",
@@ -199,6 +291,8 @@ export function revisarPlanilla(
       actual.filter((l) => money(l.totalBruto).isPositive() && money(l.totalDeducciones).greaterThan(money(l.totalBruto).div(2))).map(quien),
     ],
     ["cambio-grande", `Neto cambia más de ${CAMBIO_GRANDE * 100} % frente a la anterior`, cambios.filter((c) => c.grande).map((c) => ({ empleadoId: c.empleadoId, nombre: c.nombre }))],
+    ["deduccion-multiplicada", `Con un descuento ${VECES_DEDUCCION} o más veces mayor o menor que en la anterior: ¿un error de dedo?`, porTipo.multiplicadas],
+    ["deduccion-cambia-de-persona", "Con el mismo descuento que dejó de tener otra persona: ¿se le cargó a quien no era?", porTipo.cambianDePersona],
     [
       "jornada-maxima",
       `Más de ${MAX_ORDINARIA_MAS_EXTRA_H} h en un día con horas extra (Art. 332) u horas extra más de ${MAX_DIAS_CON_EXTRA_SEMANA} días en una semana (Art. 333)`,
@@ -206,6 +300,7 @@ export function revisarPlanilla(
     ],
     ["sin-cuenta", "Sin cuenta bancaria: se pagan a mano, no salen en el archivo del banco", actual.filter((l) => !l.tieneCuenta).map(quien)],
     ["sin-correo", "Sin correo: no recibirán su comprobante", actual.filter((l) => !l.tieneCorreo).map(quien)],
+    ["deduccion-nueva", "Con un descuento que no tenían en la anterior (para saberlo)", porTipo.nuevas],
   ];
   const puntos = candidatos
     .filter(([, , personas]) => personas.length > 0)
@@ -237,7 +332,7 @@ export function resumenDeRevision(r: RevisionPlanilla): string {
         : `Frente a la planilla anterior, el neto ${r.diferencia.isPositive() ? "sube" : "baja"} ${formatCurrency(r.diferencia.abs())}.`
     );
   }
-  const revisar = r.puntos.filter((p) => p.clave !== "sin-correo" && p.clave !== "rap-nuevos" && p.clave !== "rap-liquidacion").length;
+  const revisar = r.puntos.filter((p) => !PUNTOS_INFORMATIVOS.has(p.clave)).length;
   if (revisar > 0) partes.push(revisar === 1 ? "Hay 1 punto por revisar." : `Hay ${revisar} puntos por revisar.`);
   return partes.join(" ");
 }

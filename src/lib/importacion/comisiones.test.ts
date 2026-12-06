@@ -97,6 +97,18 @@ describe("la plantilla de comisiones", () => {
 });
 
 describe("quién puede venir en la planilla de comisiones", () => {
+  it("el nombre de la fila tiene que ser el del código", () => {
+    const empleados = new Map([
+      emp("V001", { nombre: "Ana Lucía López Cruz", partes: { nombres: "Ana Lucía", apellidos: "López Cruz" } }),
+      emp("V002", { nombre: "Luis Mejía", partes: { nombres: "Luis", apellidos: "Mejía" } }),
+    ]);
+    const r = validarComisiones(csv("V001,LUIS MEJIA,Ventas,5000,,,,,", "V002,Mejía Luis,Ventas,3000,,,,,"), ctx({ empleados }));
+    expect(errores(r).map((e) => e.mensaje)).toEqual([
+      "El código V001 es de Ana Lucía López Cruz, no de «LUIS MEJIA». En el sistema, «LUIS MEJIA» es el código V002: corrija el código en el archivo.",
+    ]);
+    expect(r.lineas.map((l) => l.codigo)).toEqual(["V002"]);
+  });
+
   it("código inexistente, repetido o de otra sucursal: error", () => {
     const r = validarComisiones(csv(
       "X999,Nadie,Ventas,100,,,,,",
@@ -112,19 +124,19 @@ describe("quién puede venir en la planilla de comisiones", () => {
   });
 
   it("quien salió antes del mes de ventas no cobra; quien salió durante él sí, con aviso", () => {
-    const r = validarComisiones(csv("BAJA,x,Ventas,100,,,,,", "RECI,x,Ventas,300,,,,,"), ctx());
+    const r = validarComisiones(csv("BAJA,Vendedor BAJA,Ventas,100,,,,,", "RECI,Vendedor RECI,Ventas,300,,,,,"), ctx());
     expect(errores(r).map((i) => i.mensaje)).toEqual([expect.stringMatching(/dejó la empresa el 15\/08\/2026, antes del mes de ventas/)]);
     expect(avisos(r).map((i) => i.mensaje)).toEqual([expect.stringMatching(/se le pagan sus comisiones/)]);
     expect(r.lineas.map((l) => l.codigo)).toEqual(["RECI"]);
   });
 
   it("nadie cobra comisiones en dos sucursales el mismo mes", () => {
-    const r = validarComisiones(csv("V001,x,Ventas,100,,,,,"), ctx({ enOtraPlanilla: new Map([["id-V001", "Pagsa TGU"]]) }));
+    const r = validarComisiones(csv("V001,Vendedor V001,Ventas,100,,,,,"), ctx({ enOtraPlanilla: new Map([["id-V001", "Pagsa TGU"]]) }));
     expect(errores(r)[0].mensaje).toMatch(/ya está en la planilla de comisiones de Pagsa TGU/);
   });
 
   it("un préstamo con saldo en el sistema se avisa: lo de la plantilla no rebaja ese saldo", () => {
-    const r = validarComisiones(csv("V001,x,Ventas,5000,,1000,,,"), ctx({ conSaldo: new Set(["id-V001|cxc"]) }));
+    const r = validarComisiones(csv("V001,Vendedor V001,Ventas,5000,,1000,,,"), ctx({ conSaldo: new Set(["id-V001|cxc"]) }));
     expect(errores(r)).toEqual([]);
     expect(avisos(r)[0].mensaje).toMatch(/préstamo con saldo de «Préstamo CxC»/);
   });
@@ -152,7 +164,7 @@ describe("las columnas del archivo", () => {
   it("un título combinado encima («Ventas de noviembre…» repetido en cada columna) no tumba el ISR", () => {
     // Así lee el lector de Excel una celda combinada: el mismo texto en todas las columnas.
     const titulo = Array(9).fill("\"Ventas de noviembre de 2026, pagadas en diciembre de 2026. Escriba la comisión.\"").join(",");
-    const r = validarComisiones([titulo, "", CABECERA, "V001,x,Ventas,15000,820.50,,,,"].join("\n"), ctx());
+    const r = validarComisiones([titulo, "", CABECERA, "V001,Vendedor V001,Ventas,15000,820.50,,,,"].join("\n"), ctx());
     expect(errores(r)).toEqual([]);
     expect(r.lineas[0]).toMatchObject({ comision: "15000.00", isr: "820.50", neto: "14179.50" });
   });
@@ -193,7 +205,7 @@ describe("las columnas del archivo", () => {
   });
 
   it("sin ninguna comisión: error", () => {
-    const r = validarComisiones(csv("V001,x,Ventas,,,,,,"), ctx());
+    const r = validarComisiones(csv("V001,Vendedor V001,Ventas,,,,,,"), ctx());
     expect(errores(r)[0].mensaje).toMatch(/no trae ninguna comisión/);
   });
 });

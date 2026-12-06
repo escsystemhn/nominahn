@@ -133,6 +133,68 @@ describe("revisarPlanilla: puntos por revisar", () => {
   });
 });
 
+describe("revisarPlanilla: cada descuento frente a la anterior", () => {
+  const COOP = (monto: number) => ({ COOP: { nombre: "Cooperativa", monto } });
+  const de = (r: ReturnType<typeof revisarPlanilla>, clave: string) => r.puntos.find((p) => p.clave === clave)?.personas;
+
+  it("un monto 3 o más veces mayor o menor, con L 500 o más de diferencia: error de dedo", () => {
+    const r = revisarPlanilla(
+      [
+        linea("dedo", 1000, { porTipo: COOP(5000) }),       // 500 → 5,000
+        linea("baja", 1000, { porTipo: COOP(100) }),        // 1,000 → 100
+        linea("poco", 1000, { porTipo: COOP(300) }),        // 100 → 300: tres veces, pero sólo L 200
+        linea("doble", 1000, { porTipo: COOP(2000) }),      // 1,000 → 2,000: el doble no alcanza
+      ],
+      [
+        linea("dedo", 1000, { porTipo: COOP(500) }),
+        linea("baja", 1000, { porTipo: COOP(1000) }),
+        linea("poco", 1000, { porTipo: COOP(100) }),
+        linea("doble", 1000, { porTipo: COOP(1000) }),
+      ],
+    );
+    expect(de(r, "deduccion-multiplicada")).toEqual([
+      { empleadoId: "baja", nombre: "baja", detalle: expect.stringMatching(/^Cooperativa: L\s100\.00, antes L\s1,000\.00$/) },
+      { empleadoId: "dedo", nombre: "dedo", detalle: expect.stringMatching(/^Cooperativa: L\s5,000\.00, antes L\s500\.00$/) },
+    ]);
+  });
+
+  it("el mismo tipo y monto que deja una persona y aparece en otra: ¿se cargó a quien no era?", () => {
+    const r = revisarPlanilla(
+      [linea("ana", 1000, { porTipo: {} }), linea("luis", 1000, { porTipo: { ...COOP(750), SEG: { nombre: "Seguro", monto: 300 } } })],
+      [linea("ana", 1000, { porTipo: COOP(750) }), linea("luis", 1000, { porTipo: {} })],
+    );
+    expect(de(r, "deduccion-cambia-de-persona")).toEqual([
+      { empleadoId: "luis", nombre: "luis", detalle: expect.stringMatching(/^Cooperativa de L\s750\.00: no lo tenía, y es el mismo que dejó de tener ana$/) },
+    ]);
+    // El seguro es sólo nuevo: nadie lo dejó.
+    expect(de(r, "deduccion-nueva")).toEqual([{ empleadoId: "luis", nombre: "luis", detalle: expect.stringMatching(/^Seguro, L\s300\.00$/) }]);
+  });
+
+  it("si quien lo dejó ya no está en la planilla, o el monto es otro, no se piensa en un cambio de persona", () => {
+    const r = revisarPlanilla(
+      [linea("luis", 1000, { porTipo: COOP(750) }), linea("rosa", 1000, { porTipo: COOP(751) }), linea("eva", 1000, { porTipo: {} })],
+      [linea("ana", 1000, { porTipo: COOP(750) }), linea("luis", 1000, { porTipo: {} }), linea("rosa", 1000, { porTipo: {} }), linea("eva", 1000, { porTipo: COOP(750) })],
+    );
+    // «ana» salió; «eva» sigue y dejó 750: ése sí se empareja con «luis». «rosa» tiene 751: sólo nueva.
+    expect(de(r, "deduccion-cambia-de-persona")?.map((p) => p.empleadoId)).toEqual(["luis"]);
+    expect(de(r, "deduccion-cambia-de-persona")?.[0].detalle).toMatch(/dejó de tener eva$/);
+    expect(de(r, "deduccion-nueva")?.map((p) => p.empleadoId)).toEqual(["rosa"]);
+  });
+
+  it("una línea sin el detalle guardado no se compara tipo por tipo", () => {
+    const r = revisarPlanilla([linea("a", 1000, { porTipo: COOP(5000) })], [linea("a", 1000, { porTipo: null })]);
+    expect(r.puntos.filter((p) => p.clave.startsWith("deduccion-"))).toEqual([]);
+  });
+
+  it("los nuevos sólo informan: no cuentan como punto por revisar", () => {
+    const r = revisarPlanilla([linea("a", 1000, { porTipo: COOP(200) })], [linea("a", 1000, { porTipo: {} })]);
+    expect(r.puntos.map((p) => p.clave)).toEqual(["deduccion-nueva"]);
+    expect(resumenDeRevision(r)).toBe("Frente a la planilla anterior, el neto no cambia.");
+    const dedo = revisarPlanilla([linea("a", 1000, { porTipo: COOP(5000) })], [linea("a", 1000, { porTipo: COOP(500) })]);
+    expect(resumenDeRevision(dedo)).toMatch(/Hay 1 punto por revisar\.$/);
+  });
+});
+
 describe("resumenDeRevision", () => {
   it("dice cuánto sube o baja", () => {
     expect(resumenDeRevision(revisarPlanilla([linea("a", 1100)], [linea("a", 1000)]))).toMatch(/el neto sube L\s100\.00\.$/);

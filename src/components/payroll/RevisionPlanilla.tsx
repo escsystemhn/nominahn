@@ -25,7 +25,20 @@ function textoPartida(p: PartidaPuente): string {
   }
 }
 
-function Nombres({ gente }: { gente: Array<{ empleadoId: string; nombre: string }> }) {
+function Nombres({ gente }: { gente: Array<{ empleadoId: string; nombre: string; detalle?: string }> }) {
+  // Con detalle (qué descuento mirar), una persona por renglón.
+  if (gente.some((g) => g.detalle)) {
+    return (
+      <ul className="mt-1 space-y-0.5 text-xs text-gray-600">
+        {gente.map((g) => (
+          <li key={g.empleadoId} data-detalle-revision>
+            <span className="font-medium text-gray-800">{g.nombre}</span>
+            {g.detalle && <>: {g.detalle}</>}
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return <p className="mt-1 text-xs text-gray-600">{gente.map((g) => g.nombre).join(", ")}.</p>;
 }
 
@@ -126,7 +139,7 @@ export default function RevisionPlanilla({ revision: r, anterior, accion }: { re
           ) : (
             <ul className="mt-2 space-y-3">
               {r.puntos.map((p) => (
-                <li key={p.clave} className="text-sm">
+                <li key={p.clave} className="text-sm" data-punto={p.clave}>
                   <p className="text-gray-900">
                     <span className="tnum font-semibold">{p.personas.length}</span> {p.titulo}
                   </p>

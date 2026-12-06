@@ -31,6 +31,7 @@ import {
 } from "@/lib/importacion/comisiones";
 import { cargarTiposMatriz, etiquetaTipo, leerEquivalencias, type TipoColumna } from "@/lib/importacion/montos-periodo";
 import { leerFormatoGuardado } from "@/lib/importacion/formato-captura";
+import { partesDelNombre } from "@/lib/importacion/nombre-coincide";
 import { formatDate, nombreCompleto } from "@/lib/utils";
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -139,7 +140,7 @@ export async function cargarContextoComisiones(db: Db, p: PlanillaComisiones): P
       ? "ACTIVO"
       : e.fechaSalida && e.fechaSalida >= desde ? "RECIENTE" : cobran.has(e.estado) ? "ACTIVO" : "BAJA";
     mapa.set(e.codigo.trim().toLowerCase(), {
-      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), enUnidad: esDeLaUnidad(p, e), situacion,
+      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), partes: partesDelNombre(e), enUnidad: esDeLaUnidad(p, e), situacion,
       salida: e.fechaSalida ? formatDate(e.fechaSalida) : null,
     });
   }

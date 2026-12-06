@@ -22,6 +22,7 @@ import { formatCurrency } from "@/lib/utils";
 import { parsearCsv, type ColumnaEsperada } from "./csv";
 import { columnasDelFormato, type FormatoGuardado } from "./formato-captura";
 import * as v from "./valores";
+import { errorDeNombre, type PartesNombre } from "./nombre-coincide";
 import type { ColumnaLeida, Incidencia } from "./tipos";
 import {
   ALIAS_CODIGO,
@@ -104,6 +105,8 @@ export interface EmpleadoComision {
   id: string;
   codigo: string;
   nombre: string;
+  /** Nombres y apellidos por separado, para comparar con el nombre de la fila. */
+  partes?: PartesNombre;
   /** Es de la sucursal (o grupo) de esta planilla. */
   enUnidad: boolean;
   /** ACTIVO: cobra hoy. RECIENTE: salió desde el inicio del mes de ventas; se le pagan sus comisiones. BAJA: salió antes. */
@@ -255,6 +258,10 @@ export function validarComisiones(texto: string, ctx: ContextoComisiones): Resul
 
     const emp = ctx.empleados.get(codigo.toLowerCase());
     if (!emp) { error(`No existe un empleado con código «${codigo}».`, "Código"); continue; }
+    // El código es la llave; el nombre de la fila confirma que es la persona que se quiso poner.
+    const colNombre = indices[CLAVE_NOMBRE];
+    const otroNombre = colNombre === undefined ? null : errorDeNombre(celdas[colNombre], emp, ctx.empleados.values(), (e) => e.enUnidad);
+    if (otroNombre) { error(otroNombre, "Empleado"); continue; }
     const repetida = vistas.get(emp.id);
     if (repetida !== undefined) { error(`${emp.codigo} ${emp.nombre} ya viene en la línea ${repetida}.`, "Código"); continue; }
     vistas.set(emp.id, linea);

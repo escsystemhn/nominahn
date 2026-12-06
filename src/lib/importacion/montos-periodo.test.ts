@@ -106,8 +106,11 @@ const TIPOS = [
   { id: "rap", codigo: "PTMO-RAP", nombre: "Préstamo RAP" },
   { id: "seg", codigo: "SEG-MED", nombre: "Seguro médico" },
 ];
+// El nombre de la ficha, partido, es la letra que llevan sus filas («010001,A,…»): así la fila coincide.
+const LETRA: Record<string, string> = { "010001": "A", "010122": "B", "010130": "C", "010999": "X" };
 const emp = (codigo: string, o: Partial<EmpleadoMatriz> = {}): EmpleadoMatriz => ({
-  id: `id-${codigo}`, codigo, nombre: `Empleado ${codigo}`, sucursalId: "s1", departamentoId: "dp1", tipoPlanilla: "QUINCENAL", cobra: true, ...o,
+  id: `id-${codigo}`, codigo, nombre: `Empleado ${codigo}`, partes: { nombres: LETRA[codigo] ?? codigo, apellidos: "" },
+  sucursalId: "s1", departamentoId: "dp1", tipoPlanilla: "QUINCENAL", cobra: true, ...o,
 });
 function contexto(o: Partial<ContextoMontos> = {}): ContextoMontos {
   const empleados = new Map([["010001", emp("010001")], ["010122", emp("010122")], ["010130", emp("010130")], ["010999", emp("010999", { cobra: false })]]);
@@ -122,6 +125,22 @@ const todos = () => true;
 const CAB = "Codigo Empleado,Empleado,Departamento,Cooperativa AUDI (COOP-AUDI),Préstamo RAP (PTMO-RAP),Seguro médico (SEG-MED)";
 
 describe("validar el archivo de montos del período", () => {
+  it("el nombre de la fila tiene que ser el del código: si es de otro, se dice su código", () => {
+    const r = validarMontos([CAB, "010001,B,Adm,600.00,,", "010122,Pedro Martínez,Adm,100.00,,", "010130,,Adm,,2076.09,"].join("\n"), contexto(), todos);
+    const e = r.incidencias.filter((i) => i.severidad === "ERROR");
+    expect(e).toHaveLength(2);
+    expect(e[0]).toMatchObject({ linea: 2, columna: "Empleado" });
+    expect(e[0].mensaje).toBe("El código 010001 es de Empleado 010001, no de «B». En el sistema, «B» es el código 010122: corrija el código en el archivo.");
+    expect(e[1].mensaje).toMatch(/^El código 010122 es de Empleado 010122, no de «Pedro Martínez»\. Revise que no se haya equivocado de fila o de código/);
+    // Ninguna de las dos filas entra; la de nombre vacío, sí.
+    expect(r.operaciones.map((o) => o.empleadoId)).toEqual(["id-010130"]);
+  });
+
+  it("no sugiere el código de alguien fuera de su alcance", () => {
+    const r = validarMontos([CAB, "010001,B,Adm,600.00,,"].join("\n"), contexto(), (e) => e.id !== "id-010122");
+    expect(r.incidencias[0].mensaje).toMatch(/Revise que no se haya equivocado/);
+  });
+
   it("el archivo tal cual se exportó no cambia nada", () => {
     const r = validarMontos([CAB, "010001,A,Adm,500.00,,1000.00", "010122,B,Adm,5274.39,,"].join("\n"), contexto(), todos);
     expect(r.operaciones).toHaveLength(0);
@@ -396,6 +415,30 @@ describe("la planilla de la empresa tal como viene", () => {
     expect(r.incidencias.some((i) => i.severidad === "AVISO" && /totales o subtotales/.test(i.mensaje))).toBe(true);
     expect(montosDe(r).map((o) => `${o.empleadoId}|${o.tipoDeduccionId}|${o.monto}`)).toEqual([
       "id-010001|rap|1399.41", "id-010001|seg|1100.00",
+    ]);
+  });
+
+  it("totales de control: lo que suma cada columna, y si cuadra con la fila de totales del archivo", () => {
+    const r = validarMontos(HOJA, contexto(), todos);
+    expect(r.totalesColumnas.map((c) => `${c.cabecera}|${c.personas}|${c.total}|${c.delArchivo}|${c.cuadra}`)).toEqual([
+      "Coop. AUDI|1|500.00|500.00|true", "Ptamo. RAP|1|1399.41|1399.41|true", "Seguro médico|1|1100.00|1100.00|true",
+    ]);
+    expect(r.incidencias.some((i) => /fila de totales del archivo dice/.test(i.mensaje))).toBe(false);
+
+    // Una fila se perdió o se tecleó mal: el total del archivo no cuadra.
+    const mal = validarMontos(HOJA.replaceAll("1399.41,1100,80", "1499.41,1100,80"), contexto(), todos);
+    expect(mal.totalesColumnas.find((c) => c.cabecera === "Ptamo. RAP")).toMatchObject({ total: "1399.41", delArchivo: "1499.41", cuadra: false });
+    const aviso = mal.incidencias.find((i) => i.columna === "Ptamo. RAP" && /fila de totales/.test(i.mensaje));
+    expect(aviso?.severidad).toBe("AVISO");
+    expect(aviso?.mensaje).toMatch(/suma L\s?1,399\.41 .* dice L\s?1,499\.41 \(faltan L\s?100\.00\)/);
+  });
+
+  it("totales de control sin fila de totales: sólo la suma", () => {
+    const r = validarMontos([CAB, "010001,A,Adm,600.00,,1000.00", "010122,B,Adm,5274.39,,", "010130,C,Adm,0,,"].join("\n"), contexto(), todos);
+    expect(r.totalesColumnas.map((c) => `${c.tipo}|${c.personas}|${c.total}|${c.delArchivo}|${c.cuadra}`)).toEqual([
+      "Cooperativa AUDI (COOP-AUDI)|2|5874.39|null|null",
+      "Préstamo RAP (PTMO-RAP)|0|0.00|null|null",
+      "Seguro médico (SEG-MED)|1|1000.00|null|null",
     ]);
   });
 

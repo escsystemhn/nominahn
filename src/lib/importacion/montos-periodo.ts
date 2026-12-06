@@ -29,6 +29,7 @@ import { calcularRAP, calcularReservaLaboral, type ParametrosLegales } from "@/l
 import { mesAnterior, mesDe, nombreMes, partesMes, rangoMes, reglaDelMes } from "@/lib/payroll/rap-mes-vencido";
 import { cargarBasesImportadas, cargarDevengadoDelMes, leerBaseRap } from "@/lib/payroll/rap-mes-vencido-bd";
 import { formatCurrency, nombreCompleto } from "@/lib/utils";
+import { errorDeNombre, partesDelNombre, type PartesNombre } from "./nombre-coincide";
 import { esColumnaIsr, esColumnaRap, nombreComparable, noEsDeduccionPorEmpleado, partirCabecera, sugerirCategoria, sugerirCodigo } from "@/lib/deducciones/tipos";
 import { isrEsManual } from "@/lib/payroll/isr-personalizado-bd";
 import { rapEsManual } from "@/lib/payroll/rap-manual-bd";
@@ -40,7 +41,7 @@ import { cargarDiasFijados, cargarHorasDelPeriodo, type HorasDelPeriodoBd } from
 import { MAX_ORDINARIA_MAS_EXTRA_H } from "@/lib/horarios/ley";
 import { mapearColumnas, normalizarCabecera, parsearCsv, type ColumnaEsperada, type CsvParseado } from "./csv";
 import * as v from "./valores";
-import type { ColumnaCsv, ColumnaLeida, FilaPrevisualizada, Incidencia, TipoSugerido } from "./tipos";
+import type { ColumnaCsv, ColumnaLeida, FilaPrevisualizada, Incidencia, TipoSugerido, TotalColumna } from "./tipos";
 
 /** Tope por celda: ataja el tecleo que multiplica por mil. */
 const MONTO_MAXIMO = 5_000_000;
@@ -144,7 +145,7 @@ export const COLUMNA_CODIGO: ColumnaCsv = {
   requerido: true,
   ejemplo: "010001",
 };
-const COLUMNA_NOMBRE: ColumnaCsv = { clave: "empleado_nombre", etiqueta: "Empleado", descripcion: "Para reconocerlo. Se ignora al importar.", soloLectura: true };
+const COLUMNA_NOMBRE: ColumnaCsv = { clave: "empleado_nombre", etiqueta: "Empleado", descripcion: "Para reconocerlo. Si no es el del código, la fila no se importa: así no se le descuenta a otra persona.", soloLectura: true };
 const COLUMNA_DEPARTAMENTO: ColumnaCsv = { clave: "departamento", etiqueta: "Departamento", descripcion: "Para ordenar o filtrar en Excel. Se ignora al importar.", soloLectura: true };
 
 export const claveTipo = (id: string) => `tipo:${id}`;
@@ -435,6 +436,8 @@ export interface EmpleadoMatriz {
   id: string;
   codigo: string;
   nombre: string;
+  /** Nombres y apellidos por separado, para comparar con el nombre de la fila. */
+  partes?: PartesNombre;
   sucursalId: string;
   departamentoId: string;
   tipoPlanilla: TipoPlanilla;
@@ -525,6 +528,8 @@ export interface ResultadoMontos {
   sinCambio: number;
   /** Filas sin ningún monto: no se tocan (el archivo trae a todos los empleados). */
   sinMontos: number;
+  /** Lo que suma cada columna de deducción, para cuadrarlo contra la hoja original. */
+  totalesColumnas: TotalColumna[];
 }
 
 export type ComprobadorAlcance = (e: { id: string; sucursalId: string; departamentoId: string }) => boolean;
@@ -685,7 +690,7 @@ const esFilaDeTotal = (celdas: readonly string[]) => celdas.some((c) => /total/i
 export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: ComprobadorAlcance): ResultadoMontos {
   const r: ResultadoMontos = {
     operaciones: [], incidencias: [], previsualizacion: [], columnasDesconocidas: [], columnasLeidas: [], hoja: null, filasTotales: 0,
-    totalFilas: 0, nuevos: 0, cambian: 0, seQuitan: 0, sinCambio: 0, sinMontos: 0,
+    totalFilas: 0, nuevos: 0, cambian: 0, seQuitan: 0, sinCambio: 0, sinMontos: 0, totalesColumnas: [],
   };
   const csv = parsearCsv(texto);
   if (csv.cabeceras.length === 0) {
@@ -741,6 +746,20 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
   const vistas = new Map<string, number>();
   let totalesSinRotulo = 0;
   const avisadas = new Set<string>();
+  // Totales de control: lo que dice cada columna en las filas de empleados, y las filas de totales del archivo.
+  const sumas = new Map(columnasTipo.map((t) => [t.id, { total: CERO, personas: 0 }]));
+  const filasDeTotales: string[][] = [];
+  const sumarFila = (celdas: readonly string[]) => {
+    for (const t of columnasTipo) {
+      const bruto = celdaMonto(celdas[indices[claveTipo(t.id)]]);
+      if (v.vacia(bruto)) continue;
+      const leido = v.decimal(bruto);
+      if (!leido.ok) continue;
+      const s = sumas.get(t.id)!;
+      s.total = s.total.plus(leido.valor);
+      if (!leido.valor.isZero()) s.personas++;
+    }
+  };
   for (const { linea, celdas } of hoja.filas) {
     r.totalFilas++;
     const codigo = (celdas[indices[COLUMNA_CODIGO.clave]] ?? "").trim();
@@ -761,15 +780,21 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       const sinNombre = iNombre !== undefined && !(celdas[iNombre] ?? "").trim();
       if (esFilaDeTotal(celdas) || (!codigo && sinNombre)) {
         r.filasTotales++;
+        filasDeTotales.push(celdas);
         // Las que dicen «Total» son obviamente totales; sólo se avisa de las que no lo dicen.
         if (!esFilaDeTotal(celdas)) totalesSinRotulo++;
         continue;
       }
-      if (!codigo) { error("Falta el código del empleado.", COLUMNA_CODIGO.etiqueta); continue; }
+      if (!codigo) { sumarFila(celdas); error("Falta el código del empleado.", COLUMNA_CODIGO.etiqueta); continue; }
     }
+    sumarFila(celdas);
     const emp = ctx.empleados.get(codigo.toLowerCase());
     if (!emp) { error(`No existe un empleado con código «${codigo}».`, COLUMNA_CODIGO.etiqueta); continue; }
     if (!alcanza(emp)) { error("Este empleado está fuera de su alcance de datos.", COLUMNA_CODIGO.etiqueta); continue; }
+    // El código es la llave; el nombre de la fila confirma que es la persona que se quiso poner.
+    const colNombre = indices[COLUMNA_NOMBRE.clave];
+    const otroNombre = colNombre === undefined ? null : errorDeNombre(celdas[colNombre], emp, ctx.empleados.values(), alcanza);
+    if (otroNombre) { error(otroNombre, COLUMNA_NOMBRE.etiqueta); continue; }
     const repetida = vistas.get(emp.id);
     if (repetida !== undefined) { error(`El empleado ya viene en la línea ${repetida}.`, COLUMNA_CODIGO.etiqueta); continue; }
     vistas.set(emp.id, linea);
@@ -975,6 +1000,15 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       });
     }
   }
+  r.totalesColumnas = totalesDeControl(columnasTipo, sumas, filasDeTotales, (t) => indices[claveTipo(t.id)], hoja.cabeceras);
+  for (const c of r.totalesColumnas) {
+    if (c.cuadra !== false || c.delArchivo === null) continue;
+    const diferencia = money(c.total).minus(money(c.delArchivo));
+    r.incidencias.push({
+      linea: L, columna: c.cabecera, severidad: "AVISO",
+      mensaje: `La columna suma ${lempiras(money(c.total))} en las filas de empleados, pero la fila de totales del archivo dice ${lempiras(money(c.delArchivo))} (${diferencia.isNegative() ? "faltan" : "sobran"} ${lempiras(diferencia.abs())}). Revise que no falte ni sobre una fila, o que el total del archivo no esté desactualizado.`,
+    });
+  }
   if (totalesSinRotulo) {
     r.incidencias.push({
       linea: L, severidad: "AVISO",
@@ -982,6 +1016,42 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     });
   }
   return r;
+}
+
+/**
+ * Cada columna de deducción con su suma y, si el archivo trae filas de totales, si cuadra:
+ * cuadra si la suma es la de alguna de ellas (el «Total general» entre subtotales por
+ * departamento) o la de todas juntas (sólo subtotales).
+ */
+export function totalesDeControl(
+  columnas: readonly TipoColumna[],
+  sumas: ReadonlyMap<string, { total: Money; personas: number }>,
+  filasDeTotales: ReadonlyArray<readonly string[]>,
+  indice: (t: TipoColumna) => number,
+  cabeceras: readonly string[],
+): TotalColumna[] {
+  return columnas.map((t) => {
+    const s = sumas.get(t.id) ?? { total: CERO, personas: 0 };
+    const i = indice(t);
+    const delArchivo: Money[] = [];
+    for (const celdas of filasDeTotales) {
+      const bruto = celdaMonto(celdas[i]);
+      if (v.vacia(bruto)) continue;
+      const leido = v.decimal(bruto);
+      if (leido.ok) delArchivo.push(leido.valor);
+    }
+    const candidatos = delArchivo.length > 1 ? [...delArchivo, sumar(...delArchivo)] : delArchivo;
+    const igual = candidatos.find((m) => m.minus(s.total).abs().lessThanOrEqualTo("0.01"));
+    const mostrado = igual ?? delArchivo[delArchivo.length - 1] ?? null;
+    return {
+      cabecera: cabeceras[i] || etiquetaTipo(t),
+      tipo: etiquetaTipo(t),
+      personas: s.personas,
+      total: s.total.toFixed(2),
+      delArchivo: mostrado ? mostrado.toFixed(2) : null,
+      cuadra: candidatos.length ? !!igual : null,
+    };
+  });
 }
 
 // ─── COLUMNAS NUEVAS ─────────────────────────────────────────────────────────
@@ -1059,7 +1129,7 @@ export async function cargarContexto(db: PrismaClient, periodo: PeriodoPlanilla,
   const mapa = new Map<string, EmpleadoMatriz>();
   for (const e of empleados) {
     mapa.set(e.codigo.trim().toLowerCase(), {
-      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), sucursalId: e.sucursalId, departamentoId: e.departamentoId,
+      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), partes: partesDelNombre(e), sucursalId: e.sucursalId, departamentoId: e.departamentoId,
       tipoPlanilla: e.tipoPlanilla, cobra: cobran.has(e.estado), aplicaRap: e.aplicaRap,
     });
   }

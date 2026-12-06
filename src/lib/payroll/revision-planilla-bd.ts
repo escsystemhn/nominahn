@@ -1,8 +1,11 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { correoDeComprobantes } from "@/lib/email/destinatario";
 import { nombreCompleto } from "@/lib/utils";
-import { excesosDeJornada, revisarPlanilla, type LineaRevision, type RevisionPlanilla } from "./revision-planilla";
+import { excesosDeJornada, revisarPlanilla, type DeduccionRevision, type LineaRevision, type RevisionPlanilla } from "./revision-planilla";
 import { puntosRapMesVencido } from "./rap-mes-vencido-bd";
+import { leerDeduccionesGuardadas } from "./deducciones-de-linea";
+import { isrEsManual } from "./isr-personalizado-bd";
+import { rapEsManual } from "./rap-manual-bd";
 
 const CAMPOS_LINEA = {
   empleadoId: true,
@@ -12,6 +15,9 @@ const CAMPOS_LINEA = {
   totalBruto: true,
   totalDeducciones: true,
   salarioNeto: true,
+  deducciones: true,
+  isr: true,
+  rapEmpleado: true,
   empleado: {
     select: {
       primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
@@ -23,7 +29,24 @@ const CAMPOS_LINEA = {
 
 type Fila = Prisma.PlanillaDetalleGetPayload<{ select: typeof CAMPOS_LINEA }>;
 
-function aLinea(f: Fila): LineaRevision {
+/** Con la retención escrita a mano (Parámetros de ley), el ISR y el RAP se revisan como un descuento más. */
+interface Manuales {
+  isr: boolean;
+  rap: boolean;
+}
+
+/** Lo descontado por tipo, por código; null si la línea es de antes de guardarlo. */
+function porTipoDe(f: Fila, manuales: Manuales): Record<string, DeduccionRevision> | null {
+  const guardadas = leerDeduccionesGuardadas(f.deducciones);
+  if (!guardadas) return null;
+  const r: Record<string, DeduccionRevision> = {};
+  for (const d of guardadas) r[d.codigo] = { nombre: d.nombre, monto: d.monto };
+  if (manuales.isr) r["ISR-MANUAL"] = { nombre: "Retención ISR", monto: f.isr };
+  if (manuales.rap) r["RAP-MANUAL"] = { nombre: "Retención RAP", monto: f.rapEmpleado };
+  return r;
+}
+
+function aLinea(f: Fila, manuales: Manuales): LineaRevision {
   return {
     empleadoId: f.empleadoId,
     nombre: nombreCompleto(f.empleado),
@@ -35,6 +58,7 @@ function aLinea(f: Fila): LineaRevision {
     salarioNeto: f.salarioNeto,
     tieneCuenta: !!f.empleado.cuentaBancaria?.trim(),
     tieneCorreo: !!correoDeComprobantes(f.empleado),
+    porTipo: porTipoDe(f, manuales),
   };
 }
 
@@ -63,7 +87,7 @@ export async function cargarRevision(
     },
     select: { empleadoId: true, fecha: true, horasNormales: true, horasExtra: true, horasFeriado: true },
   });
-  const [actual, anterior] = await Promise.all([
+  const [actual, anterior, isrManual, rapManual] = await Promise.all([
     db.planillaDetalle.findMany({ where: { planillaId: planilla.id }, select: CAMPOS_LINEA }),
     db.planilla.findFirst({
       where: {
@@ -80,10 +104,13 @@ export async function cargarRevision(
       orderBy: { fechaFin: "desc" },
       select: { id: true, fechaInicio: true, fechaFin: true },
     }),
+    isrEsManual(db),
+    rapEsManual(db),
   ]);
+  const manuales: Manuales = { isr: isrManual, rap: rapManual };
   const previas = anterior ? await db.planillaDetalle.findMany({ where: { planillaId: anterior.id }, select: CAMPOS_LINEA }) : null;
-  const lineas = actual.map(aLinea);
-  const revision = revisarPlanilla(lineas, previas ? previas.map(aLinea) : null, excesosDeJornada(dias));
+  const lineas = actual.map((f) => aLinea(f, manuales));
+  const revision = revisarPlanilla(lineas, previas ? previas.map((f) => aLinea(f, manuales)) : null, excesosDeJornada(dias));
   // RAP a mes vencido: quién quedó sin base y por qué. Sin la opción no consulta nada más.
   // Lo que cambia dinero va antes de «sin cuenta» y «sin correo»; quién entró, al final.
   const rap = await puntosRapMesVencido(db, planilla, lineas);

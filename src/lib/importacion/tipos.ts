@@ -105,6 +105,30 @@ export interface InformeValidacion {
   columnasLeidas?: ColumnaLeida[];
   /** Montos del período: los tipos a los que se puede asignar una columna que no se reconoce. */
   tiposExistentes?: Array<{ codigo: string; etiqueta: string }>;
+  /** Montos del período: lo que suma cada columna, para cuadrarlo contra la hoja original. */
+  totalesColumnas?: TotalColumna[];
+}
+
+/**
+ * Totales de control: lo que suma una columna de deducción en las filas de empleados del
+ * archivo (tal como viene, se aplique o no cada celda), para cuadrarlo contra la hoja de
+ * donde salió antes de confirmar.
+ */
+export interface TotalColumna {
+  /** La hoja, en un libro con varias (el formato por grupo). */
+  hoja?: string;
+  /** El encabezado tal como viene en el archivo. */
+  cabecera: string;
+  /** «Nombre (CÓDIGO)» del tipo al que se asignó. */
+  tipo: string;
+  /** Filas de empleados con un monto distinto de cero en la columna. */
+  personas: number;
+  /** La suma, con dos decimales («1234.50»). */
+  total: string;
+  /** Lo que dice la fila de totales del archivo, si trae una; null si no trae. */
+  delArchivo: string | null;
+  /** Si la suma es la de la fila de totales; null si el archivo no trae una. */
+  cuadra: boolean | null;
 }
 
 /** Una columna del archivo de montos que se tomó como un tipo de deducción. */

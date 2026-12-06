@@ -20,7 +20,8 @@ import FranjaCifras from "@/components/ui/FranjaCifras";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
 import { errorDePeriodo, frasePeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 import { CATEGORIAS } from "@/lib/deducciones/tipos";
-import type { InformeValidacion, ModoImportacion, RecursoImportacion, ResultadoImportacion, TipoSugerido } from "@/lib/importacion/tipos";
+import type { InformeValidacion, ModoImportacion, RecursoImportacion, ResultadoImportacion, TipoSugerido, TotalColumna } from "@/lib/importacion/tipos";
+import { formatMonto } from "@/lib/utils";
 
 /** Una columna nueva y lo que se decidió con ella: crear el tipo, asignarla a uno que existe (`equivalente`) o ignorarla. */
 type ColumnaNueva = TipoSugerido & { equivalente?: string };
@@ -524,6 +525,8 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                 />
               )}
 
+              {porPeriodo && (informe.totalesColumnas?.length ?? 0) > 0 && <TotalesDeControl totales={informe.totalesColumnas!} />}
+
               {informe.filas.length > 0 && (
                 <div>
                   <h3 className="text-sm font-medium text-gray-700 mb-2">Detalle por fila</h3>
@@ -677,6 +680,59 @@ function ListaIncidencias({
           … y {incidencias.length - VISIBLES} más. Corrija estas primero: suelen repetir el mismo patrón.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Lo que suma cada columna del archivo, para cuadrarlo contra la hoja de donde salió antes
+ * de aplicar: un monto de más o una fila que no se leyó se ven en el total.
+ */
+function TotalesDeControl({ totales }: { totales: TotalColumna[] }) {
+  const conHoja = totales.some((t) => t.hoja);
+  const conArchivo = totales.some((t) => t.delArchivo !== null);
+  return (
+    <div data-totales-control>
+      <h3 className="text-sm font-medium text-gray-700">Totales de control</h3>
+      <p className="mb-2 text-xs text-gray-500">
+        Lo que suma cada columna en las filas de empleados, tal como viene en el archivo. Compárelo con la hoja original antes de aplicar.
+        {conArchivo && " Si el archivo trae una fila de totales, se compara sola."}
+      </p>
+      <div className="panel overflow-auto">
+        <table className="table-base">
+          <thead>
+            <tr>
+              {conHoja && <th>Hoja</th>}
+              <th>Columna</th>
+              <th className="text-right">Personas</th>
+              <th className="text-right">Total (L)</th>
+              {conArchivo && <th className="text-right">Fila de totales del archivo</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {totales.map((t) => (
+              <tr key={`${t.hoja ?? ""}|${t.cabecera}`} data-total-columna={t.cabecera}>
+                {conHoja && <td className="text-gray-600">{t.hoja}</td>}
+                <td>
+                  <span className="text-gray-900">{t.cabecera}</span>
+                  {t.tipo !== t.cabecera && <span className="block text-xs text-gray-500">{t.tipo}</span>}
+                </td>
+                <td className="text-right tabular-nums">{t.personas}</td>
+                <td className="text-right font-medium tabular-nums">{formatMonto(t.total)}</td>
+                {conArchivo && (
+                  <td className="text-right tabular-nums" data-cuadra={t.cuadra === null ? "sin-fila" : t.cuadra ? "si" : "no"}>
+                    {t.delArchivo === null
+                      ? <span className="text-gray-400">–</span>
+                      : t.cuadra
+                        ? <span className="text-emerald-800">{formatMonto(t.delArchivo)} <span className="text-xs">cuadra</span></span>
+                        : <span className="font-medium text-amber-800">{formatMonto(t.delArchivo)} <span className="text-xs">no cuadra</span></span>}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
