@@ -4,7 +4,7 @@
  * Cómo ver la planilla: el orden de los empleados dentro de cada departamento y si los
  * ingresos y las deducciones van con todas sus columnas o resumidos en su total. Se
  * aplica al momento (la tabla se dibuja en el servidor) y se recuerda en este navegador.
- * Ver `lib/payroll/vista-planilla.ts`.
+ * Con horas extra, también si van separadas por recargo. Ver `lib/payroll/vista-planilla.ts`.
  */
 
 import { useId, useState, useTransition } from "react";
@@ -21,11 +21,16 @@ function guardar(v: VistaPlanilla) {
   document.cookie = `${COOKIE_VISTA_PLANILLA}=${encodeURIComponent(textoVista(v))}; path=/; max-age=${UN_ANIO}; samesite=lax${seguro}`;
 }
 
-function Interruptor({ activo, etiqueta, onCambio, datos }: { activo: boolean; etiqueta: string; onCambio: (activo: boolean) => void; datos: string }) {
+function Interruptor({ activo, etiqueta, onCambio, datos, inactivo }: {
+  activo: boolean; etiqueta: string; onCambio: (activo: boolean) => void; datos: string;
+  /** Por qué no se puede usar ahora; sin él, se puede. */
+  inactivo?: string;
+}) {
   return (
     <button type="button" role="switch" aria-checked={activo} onClick={() => onCambio(!activo)} data-interruptor={datos}
-      className="inline-flex min-h-11 items-center gap-2 rounded-md text-sm text-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:min-h-9">
-      <span aria-hidden="true" className={cn("relative inline-block h-5 w-9 shrink-0 rounded-full transition-colors motion-reduce:transition-none", activo ? "bg-blue-700" : "bg-gray-300")}>
+      disabled={!!inactivo} title={inactivo}
+      className="inline-flex min-h-11 items-center gap-2 rounded-md text-sm text-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:text-gray-400 sm:min-h-9">
+      <span aria-hidden="true" className={cn("relative inline-block h-5 w-9 shrink-0 rounded-full transition-colors motion-reduce:transition-none", activo && !inactivo ? "bg-blue-700" : activo ? "bg-blue-300" : "bg-gray-300")}>
         <span className={cn("absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform motion-reduce:transition-none", activo && "translate-x-4")} />
       </span>
       {etiqueta}
@@ -33,7 +38,11 @@ function Interruptor({ activo, etiqueta, onCambio, datos }: { activo: boolean; e
   );
 }
 
-export default function VistaPlanillaControles({ vista }: { vista: VistaPlanilla }) {
+export default function VistaPlanillaControles({ vista, conHorasExtra = false }: {
+  vista: VistaPlanilla;
+  /** Si la planilla paga horas extra: sin ellas, el interruptor de los recargos no aparece. */
+  conHorasExtra?: boolean;
+}) {
   const router = useRouter();
   const id = useId();
   const [actual, setActual] = useState(vista);
@@ -69,6 +78,11 @@ export default function VistaPlanillaControles({ vista }: { vista: VistaPlanilla
           onCambio={(on) => aplicar({ ...actual, ingresos: on ? "todo" : "resumen" })} />
         <Interruptor datos="deducciones" etiqueta="Detalle de deducciones" activo={actual.deducciones === "todo"}
           onCambio={(on) => aplicar({ ...actual, deducciones: on ? "todo" : "resumen" })} />
+        {conHorasExtra && (
+          <Interruptor datos="horas" etiqueta="Horas extra por recargo" activo={actual.horas === "recargo"}
+            inactivo={actual.ingresos === "todo" ? undefined : "Se ven con el detalle de ingresos."}
+            onCambio={(on) => aplicar({ ...actual, horas: on ? "recargo" : "total" })} />
+        )}
       </div>
       {aplicando && <span role="status" className="text-xs text-gray-500">Aplicando…</span>}
     </div>

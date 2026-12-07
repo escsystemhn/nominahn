@@ -423,7 +423,7 @@ export default async function PlanillasPage({
 
       {!enLista && !enTablero && !enComisiones && (
         grupos.reciente || sinGenerar ? (
-          <SeleccionPlanillas puedeImprimir={puede(usuario, "reportes.ver")} permisos={[...permisosLote]} orden={vistaPlanilla.orden} dir={vistaPlanilla.dir}>
+          <SeleccionPlanillas puedeImprimir={puede(usuario, "reportes.ver")} permisos={[...permisosLote]} orden={vistaPlanilla.orden} dir={vistaPlanilla.dir} horas={vistaPlanilla.horas}>
             <PlanillasPorPeriodo grupos={grupos} hoy={hoy} puedeImprimir={puede(usuario, "reportes.ver")}
               puedeGenerar={puedeCrear} faltantes={faltantes} sinGenerar={sinGenerar} />
           </SeleccionPlanillas>

@@ -11,11 +11,13 @@ export const DIAS_MAXIMOS = 90;
  * Por qué una planilla no se puede quitar con la limpieza, o null si se puede. Las
  * cerradas no se tocan: son documentos y la base lo impide (02-planilla-cerrada-inmutable).
  */
-export function motivoNoLimpiable(p: { estado: string; enviosSap: number }): string | null {
+export function motivoNoLimpiable(p: { estado: string; enviosSap: number; reabierta?: boolean }): string | null {
   if (!(ESTADOS_LIMPIABLES as readonly string[]).includes(p.estado)) {
     return p.estado === "ANULADA" ? "Está anulada: queda en el historial." : "Está cerrada (aprobada o pagada): sólo se anula.";
   }
   if (p.enviosSap > 0) return "Tiene historial con SAP: anúlela desde la planilla.";
+  // Reabierta en el período de adaptación: ya estuvo pagada, aunque ahora esté en borrador.
+  if (p.reabierta) return "Ya estuvo pagada y se reabrió para corregirla: sólo se anula.";
   return null;
 }
 

@@ -20,6 +20,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { MARCA_MONTO_PERIODO } from "./deducciones";
 import { devolverCobros } from "./calculo-planilla-bd";
 import { motivoNoLimpiable } from "./limpiar-pruebas-reglas";
+import { reabiertasEnAdaptacion } from "./adaptacion-bd";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -74,6 +75,7 @@ export async function buscarDatosDePrueba(db: Db, desde: Date): Promise<DatosDeP
     db.deduccionEmpleado.count({ where: { createdAt: { lt: desde }, updatedAt: { gte: desde }, observacion: { startsWith: MARCA_MONTO_PERIODO } } }),
   ]);
 
+  const reabiertas = await reabiertasEnAdaptacion(db, planillas.map((p) => p.id));
   const porPeriodo = new Map<string, { desde: string; hasta: string; cantidad: number; empleados: Set<string> }>();
   for (const m of montos) {
     const clave = `${dia(m.fechaInicio)}|${m.fechaFin ? dia(m.fechaFin) : ""}`;
@@ -89,7 +91,7 @@ export async function buscarDatosDePrueba(db: Db, desde: Date): Promise<DatosDeP
       creada: p.createdAt.toISOString(),
       ubicacion: [p.sucursal?.nombre, p.division?.nombre, p.departamento?.nombre].filter(Boolean).join(" / ") || "Toda la empresa",
       lineas: p._count.detalles, totalNeto: p.totalNeto.toFixed(2),
-      motivo: motivoNoLimpiable({ estado: p.estado, enviosSap: p._count.enviosSap }),
+      motivo: motivoNoLimpiable({ estado: p.estado, enviosSap: p._count.enviosSap, reabierta: reabiertas.has(p.id) }),
     })),
     montos: [...porPeriodo.values()].sort((a, b) => a.desde.localeCompare(b.desde)).map(({ empleados, ...p }) => ({ ...p, empleados: empleados.size })),
     totalMontos: montos.length,
@@ -124,9 +126,10 @@ export async function limpiarDatosDePrueba(
     select: { id: true, tipo: true, fechaInicio: true, fechaFin: true, estado: true, totalNeto: true, _count: { select: { enviosSap: true } } },
   });
   const r: ResultadoLimpieza = { planillas: [], omitidas: opciones.planillaIds.length, montos: 0, montosEnUso: 0, basesRap: 0, horasExtra: 0 };
+  const reabiertas = await reabiertasEnAdaptacion(tx, candidatas.map((p) => p.id));
 
   for (const p of candidatas) {
-    if (motivoNoLimpiable({ estado: p.estado, enviosSap: p._count.enviosSap })) continue;
+    if (motivoNoLimpiable({ estado: p.estado, enviosSap: p._count.enviosSap, reabierta: reabiertas.has(p.id) })) continue;
     // Como al volver a borrador: lo cobrado vuelve a los préstamos y los bonos se liberan.
     const cuotasDevueltas = p.estado === "BORRADOR" ? 0 : await devolverCobros(tx, p.id, { conservarRegistro: false });
     // Un borrador no cobró nada, pero pudo quedar algo de un intento anterior: se borra igual.

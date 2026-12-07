@@ -16,10 +16,17 @@ const orden = (campo: Parameters<typeof comparadorPlanilla>[0], dir: "asc" | "de
 describe("cómo se ve la planilla (pedido del 2026-11-23)", () => {
   it("la cookie: lo conocido se respeta; lo dañado o vacío, por omisión", () => {
     expect(leerVista(undefined)).toEqual(VISTA_POR_OMISION);
-    expect(leerVista("orden=neto&ingresos=resumen")).toEqual({ orden: "neto", dir: "desc", ingresos: "resumen", deducciones: "todo" });
-    expect(leerVista("orden=<script>&dir=arriba&deducciones=x")).toEqual(VISTA_POR_OMISION);
-    const v = { orden: "apellido", dir: "desc", ingresos: "todo", deducciones: "resumen" } as const;
+    expect(leerVista("orden=neto&ingresos=resumen")).toEqual({ orden: "neto", dir: "desc", ingresos: "resumen", deducciones: "todo", horas: "recargo" });
+    expect(leerVista("orden=<script>&dir=arriba&deducciones=x&horas=y")).toEqual(VISTA_POR_OMISION);
+    const v = { orden: "apellido", dir: "desc", ingresos: "todo", deducciones: "resumen", horas: "total" } as const;
     expect(leerVista(textoVista(v))).toEqual(v);
+  });
+
+  it("las horas extra por recargo vienen encendidas; apagadas se recuerdan (pedido del 2026-12-07)", () => {
+    expect(VISTA_POR_OMISION.horas).toBe("recargo");
+    // La cookie de antes no traía las horas: se ven por recargo.
+    expect(leerVista("orden=antiguedad&dir=asc&ingresos=todo&deducciones=todo").horas).toBe("recargo");
+    expect(leerVista(textoVista({ ...VISTA_POR_OMISION, horas: "total" })).horas).toBe("total");
   });
 
   it("al elegir un campo: los montos de mayor a menor; lo demás, del principio; y se dice con palabras", () => {

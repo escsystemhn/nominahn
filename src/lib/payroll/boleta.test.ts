@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { construirBoleta, entidadLegal, nombreArchivoComprobante, sucursalDeBoleta, sueldoMensualAlPeriodo, type ContextoBoleta, type DetalleBoleta } from "./boleta";
+import { construirBoleta, entidadLegal, nombreArchivoComprobante, reglaQueReproduce, sucursalDeBoleta, sueldoMensualAlPeriodo, type ContextoBoleta, type DetalleBoleta } from "./boleta";
 import { calcularMontoHorasExtra } from "./calculos-hn";
+import { money } from "./money";
 import { formatCurrency } from "@/lib/utils";
 import { remitenteFormateado } from "@/lib/email/send";
 
@@ -152,6 +153,37 @@ describe("boleta — horas extra por recargo, con sus horas (2026-12-07)", () =>
 
   it("sin las horas por recargo, como antes", () => {
     expect(construirBoleta(conExtra, { ...ctx, empleado }).ingresos[1]).toEqual(["Horas extraordinarias", formatCurrency(1812.5)]);
+  });
+
+  it("pagadas antes del 2026-11-11, con el 75 % sobre la hora diurna: también se separan, con lo que se pagó", () => {
+    // Regla de antes: 2 h × 75 × 1.75 = 262.50 (hoy serían 2 × 100 × 1.75 = 350).
+    const d = detalle({ salarioBase: 9000, montoHorasExtra: 262.5, horasExtra: 2 });
+    expect(con({ nocturnas: 2 }, d).ingresos[1]).toEqual(["Horas extra 75 % (2 h)", formatCurrency(262.5)]);
+    // Con los cuatro recargos: 562.50 + 450 + 262.50 + 450 = 1,725.
+    const mezcla = detalle({ salarioBase: 9000, montoHorasExtra: 1725, horasExtra: 15 });
+    expect(con(horas, mezcla).ingresos.slice(1)).toEqual([
+      ["Horas extra 25 % (6 h)", formatCurrency(562.5)],
+      ["Horas extra 50 % (4 h)", formatCurrency(450)],
+      ["Horas extra 75 % (2 h)", formatCurrency(262.5)],
+      ["Horas extra 100 % (3 h)", formatCurrency(450)],
+    ]);
+    // Lo que no da con ninguna de las dos reglas sigue en una sola línea.
+    expect(con({ nocturnas: 2 }, detalle({ montoHorasExtra: 300, horasExtra: 2 })).ingresos[1]).toEqual(["Horas extraordinarias", formatCurrency(300)]);
+  });
+
+  it("qué regla reproduce lo pagado: la de hoy primero; la de antes sólo con horas nocturnas", () => {
+    const h = (hs: Partial<typeof horas>) => ({ horas: hs, jornadaHoras: 8 });
+    const s = money(18000);
+    expect(reglaQueReproduce({ montoHorasExtra: 350, horasExtra: 2 }, h({ nocturnas: 2 }), s)).toBe("nocturna");
+    expect(reglaQueReproduce({ montoHorasExtra: 262.5, horasExtra: 2 }, h({ nocturnas: 2 }), s)).toBe("diurna");
+    expect(reglaQueReproduce({ montoHorasExtra: 562.5, horasExtra: 6 }, h({ diurnas: 6 }), s)).toBe("nocturna");
+    expect(reglaQueReproduce({ montoHorasExtra: 300, horasExtra: 2 }, h({ nocturnas: 2 }), s)).toBeNull();
+    expect(reglaQueReproduce({ montoHorasExtra: 350, horasExtra: 2 }, h({ nocturnas: 2 }), null)).toBeNull();
+  });
+
+  it("el motor sigue calculando con la regla de hoy", () => {
+    expect(calcularMontoHorasExtra(18000, { nocturnas: 2 }, 8).toFixed(2)).toBe("350.00");
+    expect(calcularMontoHorasExtra(18000, { nocturnas: 2 }, 8, "diurna").toFixed(2)).toBe("262.50");
   });
 });
 

@@ -14,6 +14,10 @@ describe("qué planilla se puede quitar al limpiar pruebas", () => {
   it("con historial en SAP tampoco, aunque siga confirmada", () => {
     expect(motivoNoLimpiable({ estado: "CALCULADA", enviosSap: 1 })).toMatch(/SAP/);
   });
+  it("ni la que ya estuvo pagada y se reabrió para corregirla (período de adaptación), aunque esté en borrador", () => {
+    expect(motivoNoLimpiable({ estado: "BORRADOR", enviosSap: 0, reabierta: true })).toMatch(/pagada.*sólo se anula/);
+    expect(motivoNoLimpiable({ estado: "CALCULADA", enviosSap: 0, reabierta: true })).toMatch(/pagada/);
+  });
 });
 
 describe("desde cuándo se limpia", () => {

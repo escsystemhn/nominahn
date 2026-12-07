@@ -29,7 +29,7 @@ interface Marcada { id: string; neto: number; estado: EstadoLista; nombre: strin
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
 const abrir = (url: string) => window.open(url, "_blank", "noopener");
 
-function DialogoImprimir({ lote, orden, dir, onCerrar }: { lote: Lote; orden: string; dir: string; onCerrar: () => void }) {
+function DialogoImprimir({ lote, orden, dir, horas, onCerrar }: { lote: Lote; orden: string; dir: string; horas: string; onCerrar: () => void }) {
   const [completo, setCompleto] = useState(true);
   const [papel, setPapel] = useState("LEGAL");
   function aceptar() {
@@ -37,6 +37,8 @@ function DialogoImprimir({ lote, orden, dir, onCerrar }: { lote: Lote; orden: st
       reporteId: completo ? "planilla-detallada" : "resumen-planilla",
       planillaIds: lote.ids.join(","), formato: "PDF", modo: "ver", papel, orden, dir,
       ...(completo ? { porDivision: "1" } : {}),
+      // Las horas extra al 25, 50, 75 y 100 %, si la vista de la planilla las separa.
+      ...(completo && horas === "recargo" ? { horas: "recargo" } : {}),
     });
     abrir(`/api/reportes?${q.toString()}`);
     onCerrar();
@@ -147,7 +149,7 @@ function DialogoBanco({ ids, onCerrar }: { ids: string[]; onCerrar: () => void }
   );
 }
 
-export default function SeleccionPlanillas({ children, puedeImprimir, permisos, orden, dir }: {
+export default function SeleccionPlanillas({ children, puedeImprimir, permisos, orden, dir, horas = "total" }: {
   children: React.ReactNode;
   puedeImprimir: boolean;
   /** Los de nómina que tiene la cuenta: decide qué acciones por lote se ofrecen. */
@@ -155,6 +157,8 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
   /** El orden de la vista de la planilla: la impresa sale igual. */
   orden: string;
   dir: string;
+  /** «recargo»: con las horas extra separadas por recargo, como en la vista de la planilla. */
+  horas?: string;
 }) {
   const router = useRouter();
   const raiz = useRef<HTMLDivElement>(null);
@@ -253,7 +257,7 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
           </div>
         </div>
       )}
-      {lote?.tipo === "imprimir" && <DialogoImprimir lote={lote} orden={orden} dir={dir} onCerrar={() => setLote(null)} />}
+      {lote?.tipo === "imprimir" && <DialogoImprimir lote={lote} orden={orden} dir={dir} horas={horas} onCerrar={() => setLote(null)} />}
       {lote?.tipo === "comprobantes" && (
         <ComprobantesLote ids={lote.ids} nombre={lote.nombre} puedeEnviar={permisos.includes("planillas.boletas")}
           onCerrar={(cambio) => { setLote(null); if (cambio) router.refresh(); }} />

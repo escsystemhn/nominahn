@@ -17,6 +17,16 @@ interface Props {
   /** Devolver a cálculo o anular una planilla ya aprobada. */
   puedeReabrir: boolean;
   puedeAnularPagada: boolean;
+  /**
+   * Período de adaptación: esta planilla pagada se puede reabrir para corregirla (ya
+   * comprobado en el servidor, permiso incluido). `mes` y `plazo`, para decirlo.
+   */
+  reabrirParaCorregir?: { mes: string; plazo: string };
+  /**
+   * Ya estuvo pagada y se reabrió en el período de adaptación: aunque esté en borrador no se
+   * descarta (el servidor también lo impide); si no se va a pagar, se anula.
+   */
+  reabierta?: boolean;
   /** Para decir en cada confirmación a cuánta gente y a cuánto dinero afecta. */
   empleados: number;
   neto: string;
@@ -35,6 +45,8 @@ export default function PlanillaActions({
   puedeAnular,
   puedeReabrir,
   puedeAnularPagada,
+  reabrirParaCorregir,
+  reabierta = false,
   empleados,
   neto,
   revision,
@@ -143,11 +155,30 @@ export default function PlanillaActions({
         </button>
       )}
 
+      {estado === "BORRADOR" && reabierta && puedeAnular && (
+        <button
+          onClick={() => cambiarConMotivo("ANULADA", {
+            titulo: "¿Anular la planilla reabierta?",
+            detalle: "Esta planilla ya estuvo pagada y se reabrió para corregirla. Anularla la deja en el historial como anulada y libera el período para generar otra; no recupera dinero que el banco ya haya pagado. Esto no se puede deshacer.",
+            etiquetaMotivo: "Motivo de la anulación",
+            accion: "Anular planilla",
+            peligro: true,
+          }, "Planilla anulada.")}
+          disabled={loading}
+          className={botonPeligro}
+          data-anular-reabierta
+        >
+          Anular planilla
+        </button>
+      )}
+
       {estado === "BORRADOR" && puedeCalcular && (
         <>
-          <button onClick={descartar} disabled={loading} className={botonPeligro}>
-            Descartar borrador
-          </button>
+          {!reabierta && (
+            <button onClick={descartar} disabled={loading} className={botonPeligro}>
+              Descartar borrador
+            </button>
+          )}
           {!comisiones && (
             <button onClick={recalcular} disabled={loading} className="btn btn-secondary">
               Recalcular
@@ -270,6 +301,23 @@ export default function PlanillaActions({
             </button>
           )}
         </>
+      )}
+
+      {estado === "PAGADA" && reabrirParaCorregir && (
+        <button
+          onClick={() => cambiarConMotivo("BORRADOR", {
+            titulo: "¿Reabrir la planilla pagada para corregirla?",
+            detalle: <>Período de adaptación ({reabrirParaCorregir.mes}). Vuelve a borrador y deja de contar como pagada: se devuelven las cuotas de préstamos y los bonos que cobró, corrige las deducciones y la recalcula. Después hay que confirmarla, aprobarla y marcarla como pagada otra vez, y reenviar los comprobantes. Si el banco ya pagó, la diferencia se arregla aparte. Cómo estaba cada línea queda en la bitácora.</>,
+            etiquetaMotivo: "Qué hay que corregir",
+            accion: "Reabrir para corregir",
+            peligro: true,
+          }, "Planilla reabierta: está en borrador. Corrija las deducciones y use Recalcular.")}
+          disabled={loading}
+          className="btn btn-secondary"
+          data-reabrir-corregir
+        >
+          Reabrir para corregir
+        </button>
       )}
 
       {estado === "PAGADA" && puedeAnularPagada && (

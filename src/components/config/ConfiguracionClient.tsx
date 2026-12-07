@@ -24,6 +24,8 @@ import SeguridadConfig from "./SeguridadConfig";
 import RespaldosConfig from "./RespaldosConfig";
 import LimpiarPruebasConfig from "./LimpiarPruebasConfig";
 import ModulosConfig from "./ModulosConfig";
+import AdaptacionConfig from "./AdaptacionConfig";
+import type { Adaptacion } from "@/lib/payroll/adaptacion";
 import IconoSeccion from "./IconoSeccion";
 import { useMenuCompacto } from "./menu-compacto";
 
@@ -92,16 +94,18 @@ interface Props {
   puedeLimpiarPruebas?: boolean;
   /** Módulos opcionales encendidos en esta instalación (hoy, la planilla de comisiones). */
   comisionesHabilitadas?: boolean;
+  /** Período de adaptación: lo guardado y el mes que se sugiere si no hay nada. */
+  adaptacion?: { inicial: Adaptacion | null; mesSugerido: string; puedeEditar: boolean } | null;
   /** `?seccion=` de la dirección; si no existe o no se puede ver, la primera permitida. */
   seccionInicial?: string;
 }
 
-type Seccion = "empresa" | "estructura" | "parametros" | "salarios" | "asistencia" | "correo" | "sap" | "banco" | "seguridad" | "respaldos" | "pruebas" | "modulos" | "valores";
+type Seccion = "empresa" | "estructura" | "parametros" | "salarios" | "asistencia" | "correo" | "sap" | "banco" | "seguridad" | "respaldos" | "pruebas" | "modulos" | "adaptacion" | "valores";
 
 export default function ConfiguracionClient({
   empresa, sucursales, divisiones, departamentos, puestos, divisionesHabilitadas, jerarquiaHabilitada, salarioMinimo, configs,
   puedeVer, puedeEditar, puedeEditarEmpresa, puedeCorreo, puedeParametros, puedeSap, puedeBanco, puedeSeguridad, minutosInactividad, puedeRespaldos,
-  puedeLimpiarPruebas = false, comisionesHabilitadas = false, seccionInicial,
+  puedeLimpiarPruebas = false, comisionesHabilitadas = false, adaptacion = null, seccionInicial,
 }: Props) {
   const router = useRouter();
   const { avisar } = useAvisos();
@@ -130,6 +134,8 @@ export default function ConfiguracionClient({
       { key: "pruebas", label: "Limpiar pruebas", ve: puedeLimpiarPruebas },
       // Lo que no todos los clientes usan (la planilla de comisiones): lo enciende el administrador.
       { key: "modulos", label: "Módulos opcionales", ve: puedeEditar },
+      // Reabrir planillas pagadas del primer mes para corregirlas, en vez de anularlas.
+      { key: "adaptacion", label: "Período de adaptación", ve: !!adaptacion },
       { key: "valores", label: "Valores internos", ve: puedeVer },
     ] },
   ];
@@ -330,6 +336,7 @@ export default function ConfiguracionClient({
       {tab === "respaldos" && puedeRespaldos && <RespaldosConfig />}
       {tab === "pruebas" && puedeLimpiarPruebas && <LimpiarPruebasConfig />}
       {tab === "modulos" && puedeEditar && <ModulosConfig comisiones={comisionesHabilitadas} puedeEditar={puedeEditar} />}
+      {tab === "adaptacion" && adaptacion && <AdaptacionConfig {...adaptacion} />}
 
       {tab === "valores" && (
         <div className="panel overflow-hidden">

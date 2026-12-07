@@ -20,6 +20,7 @@ import { parsearBody, zId } from "@/lib/http/validar";
 import { motivoParaNoMoverDivision } from "@/lib/organizacion/eliminar";
 import { zRtnEmpresaOpcional } from "@/lib/organizacion/estructura-bd";
 import { borradoresDeDivision, lineasConMovimiento, planillasConMovimiento } from "@/lib/organizacion/movimientos-division";
+import { reabiertasEnAdaptacion } from "@/lib/payroll/adaptacion-bd";
 
 const schema = z.object({
   nombre: z.string().trim().min(1).max(150).optional(),
@@ -63,6 +64,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     const conSap = await prisma.planilla.count({ where: { AND: [borradoresDeDivision(id), { enviosSap: { some: {} } }] } });
     if (conSap) {
       return NextResponse.json({ error: "No se puede cambiar de grupo: un borrador que la incluye tiene envíos a SAP. Anúlelo primero." }, { status: 409 });
+    }
+    // Un borrador reabierto en el período de adaptación ya estuvo pagado: no se descarta.
+    const borradores = await prisma.planilla.findMany({ where: borradoresDeDivision(id), select: { id: true } });
+    if ((await reabiertasEnAdaptacion(prisma, borradores.map((b) => b.id))).size) {
+      return NextResponse.json({ error: "No se puede cambiar de grupo: una planilla que la incluye ya estuvo pagada y se reabrió para corregirla. Termínela o anúlela primero." }, { status: 409 });
     }
   }
 

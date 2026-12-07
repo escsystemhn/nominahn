@@ -2,7 +2,8 @@
  * Cómo se ve la planilla en pantalla (pedido de Edbin, 2026-11-23): por qué campo se
  * ordenan los empleados dentro de cada departamento, y si los ingresos y las deducciones
  * van con todas sus columnas o resumidos en su total. Se recuerda en este navegador
- * (cookie) y la planilla impresa sigue el mismo orden. PURO.
+ * (cookie) y la planilla impresa sigue el mismo orden. Las horas extra, en su total o
+ * separadas por recargo (25, 50, 75 y 100 %; pedido de Edbin, 2026-12-07). PURO.
  */
 
 import { compararPorAntiguedad } from "@/lib/empleados/antiguedad";
@@ -26,15 +27,19 @@ export type CampoOrden = (typeof CAMPOS_ORDEN)[number]["clave"];
 export type Direccion = "asc" | "desc";
 /** «todo»: cada columna; «resumen»: sólo el total del grupo. */
 export type Detalle = "todo" | "resumen";
+/** «recargo»: las horas al 25, 50, 75 y 100 %; «total»: sólo cuántas horas en total. */
+export type HorasExtraVista = "recargo" | "total";
 
 export interface VistaPlanilla {
   orden: CampoOrden;
   dir: Direccion;
   ingresos: Detalle;
   deducciones: Detalle;
+  /** Sólo con el detalle de ingresos: resumidos, no hay columnas de horas. */
+  horas: HorasExtraVista;
 }
 
-export const VISTA_POR_OMISION: VistaPlanilla = { orden: "antiguedad", dir: "asc", ingresos: "todo", deducciones: "todo" };
+export const VISTA_POR_OMISION: VistaPlanilla = { orden: "antiguedad", dir: "asc", ingresos: "todo", deducciones: "todo", horas: "recargo" };
 
 const tipoDe = (c: CampoOrden): TipoCampo => CAMPOS_ORDEN.find((x) => x.clave === c)!.tipo;
 export const esCampoOrden = (v: unknown): v is CampoOrden => CAMPOS_ORDEN.some((c) => c.clave === v);
@@ -60,7 +65,7 @@ export function describirOrden(v: Pick<VistaPlanilla, "orden" | "dir">): string 
   return `por ${campo}, ${sentido.charAt(0).toLowerCase()}${sentido.slice(1)}`;
 }
 
-/** La cookie: «orden=neto&dir=desc&ingresos=resumen&deducciones=todo». Lo que no se entienda, por omisión. */
+/** La cookie: «orden=neto&dir=desc&ingresos=resumen&deducciones=todo&horas=total». Lo que no se entienda, por omisión. */
 export function leerVista(valor: string | null | undefined): VistaPlanilla {
   const p = new URLSearchParams(valor ?? "");
   const orden = p.get("orden");
@@ -71,11 +76,12 @@ export function leerVista(valor: string | null | undefined): VistaPlanilla {
     dir: dir === "asc" || dir === "desc" ? dir : esCampoOrden(orden) ? direccionPorOmision(orden) : VISTA_POR_OMISION.dir,
     ingresos: det(p.get("ingresos")),
     deducciones: det(p.get("deducciones")),
+    horas: p.get("horas") === "total" ? "total" : VISTA_POR_OMISION.horas,
   };
 }
 
 export function textoVista(v: VistaPlanilla): string {
-  return new URLSearchParams({ orden: v.orden, dir: v.dir, ingresos: v.ingresos, deducciones: v.deducciones }).toString();
+  return new URLSearchParams({ orden: v.orden, dir: v.dir, ingresos: v.ingresos, deducciones: v.deducciones, horas: v.horas }).toString();
 }
 
 /** Lo que hace falta de cada línea para ordenarla. */

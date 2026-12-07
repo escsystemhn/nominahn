@@ -17,6 +17,8 @@ import { comparadorPlanilla, direccionPorOmision, esCampoOrden, type CampoOrden,
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import { deduccionesPorNombre, leerDeduccionesGuardadas } from "@/lib/payroll/deducciones-de-linea";
 import { cargarParametrosLegales } from "@/lib/payroll/parametros-bd";
+import { horasPorRecargoDeLineas } from "@/lib/payroll/horas-extra-comprobante-bd";
+import { claveDeLinea } from "@/lib/payroll/deducciones-de-linea-bd";
 import { nombreCompleto, formatCurrency, formatDate, calcularAniosTrabajados } from "@/lib/utils";
 import {
   calcularIHSS,
@@ -163,6 +165,12 @@ export async function GET(req: NextRequest) {
       cobradasDe.set(clave, [...(cobradasDe.get(clave) ?? []), { nombre: c.deduccion.tipoDeduccion.nombre, monto: money(c.montoAplicado) }]);
     }
 
+    // Las horas extra al 25, 50, 75 y 100 %, si se pidieron separadas (la pantalla de la
+    // planilla con «Horas extra por recargo», o Reportes): sólo las que reproducen lo pagado.
+    const recargos = reporteId === "planilla-detallada" && searchParams.get("horas") === "recargo"
+      ? await horasPorRecargoDeLineas(prisma, planillas.flatMap((pl) => pl.detalles.map((d) => ({ ...d, planilla: pl }))))
+      : null;
+
     const lineas: LineaPlanilla[] = planillas.flatMap((pl) =>
       pl.detalles.map((d) => ({
         empleadoId: d.empleadoId,
@@ -172,6 +180,7 @@ export async function GET(req: NextRequest) {
         dias: Number(d.diasTrabajados),
         salario: money(d.salarioBase),
         horasExtra: money(d.montoHorasExtra),
+        ...(recargos && money(d.montoHorasExtra).greaterThan(0) ? { horasRecargo: recargos.get(claveDeLinea(d)) ?? null } : {}),
         otrosIngresos: sumar(d.bonificaciones, d.otrosIngresos),
         comisiones: money(d.comisiones),
         devengado: money(d.totalBruto),

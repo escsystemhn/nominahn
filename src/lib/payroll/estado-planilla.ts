@@ -94,6 +94,9 @@ export const PERMISOS_TRANSICION: Record<string, string> = {
   APROBADA_ANULADA: "planillas.reabrir",
   // Anular una planilla PAGADA revierte un desembolso ya ejecutado.
   PAGADA_ANULADA: "planillas.anular_pagada",
+  // Sólo en el período de adaptación (`adaptacion.ts`): reabrir una pagada para corregirla.
+  // Quien puede anular una pagada, porque deshace lo mismo.
+  PAGADA_BORRADOR: "planillas.anular_pagada",
 };
 
 /** Transiciones que exigen justificación escrita para quedar en el rastro de auditoría. */
@@ -101,6 +104,7 @@ export const TRANSICIONES_REQUIEREN_MOTIVO: readonly string[] = [
   "APROBADA_CALCULADA",
   "APROBADA_ANULADA",
   "PAGADA_ANULADA",
+  "PAGADA_BORRADOR",
 ];
 
 export type ResultadoValidacion =
@@ -129,7 +133,14 @@ export function validarTransicion(
   actual: EstadoPlanilla,
   nuevo: EstadoPlanilla,
   permisos: readonly string[] | undefined,
-  opts: { motivo?: string | null } = {}
+  opts: {
+    motivo?: string | null;
+    /**
+     * La planilla pagada cae en el período de adaptación (`puedeReabrirPagada`): puede volver
+     * a borrador para corregirla. Sin esto, una pagada sólo se anula.
+     */
+    adaptacion?: boolean;
+  } = {}
 ): ResultadoValidacion {
   if (actual === nuevo) {
     return { ok: false, status: 422, error: `La planilla ya está ${textoEstadoPlanilla(actual)}.` };
@@ -143,7 +154,9 @@ export function validarTransicion(
     };
   }
 
-  const permitidas = TRANSICIONES[actual];
+  const permitidas = actual === "PAGADA" && nuevo === "BORRADOR" && opts.adaptacion
+    ? [...TRANSICIONES[actual], "BORRADOR" as const]
+    : TRANSICIONES[actual];
   if (!permitidas) {
     return { ok: false, status: 422, error: `Estado de origen desconocido: ${actual}` };
   }

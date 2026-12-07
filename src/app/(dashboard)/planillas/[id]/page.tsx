@@ -8,7 +8,7 @@ import BarraEstadoPlanilla from "@/components/payroll/BarraEstadoPlanilla";
 import RevisionPlanilla from "@/components/payroll/RevisionPlanilla";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { formatCurrency, formatDate, formatMonto, nombreCompleto } from "@/lib/utils";
+import { formatCurrency, formatDate, formatDateTime, formatMonto, hoyHN, nombreCompleto } from "@/lib/utils";
 import { textoAntiguedad } from "@/lib/empleados/antiguedad";
 import { COOKIE_VISTA_PLANILLA, comparadorPlanilla, describirOrden, leerVista, type FilaOrdenable } from "@/lib/payroll/vista-planilla";
 import VistaPlanillaControles from "@/components/payroll/VistaPlanillaControles";
@@ -36,6 +36,11 @@ import { isrEsManual } from "@/lib/payroll/isr-personalizado-bd";
 import { rapEsManual } from "@/lib/payroll/rap-manual-bd";
 import { describirComisiones } from "@/lib/payroll/planilla-comisiones";
 import ImportarComisiones from "@/components/payroll/ImportarComisiones";
+import { horasPorRecargoDeLineas } from "@/lib/payroll/horas-extra-comprobante-bd";
+import { claveDeLinea } from "@/lib/payroll/deducciones-de-linea-bd";
+import { RECARGOS } from "@/lib/payroll/horas-extra-periodo";
+import { nombreDelMes, plazoAdaptacion, puedeReabrirPagada } from "@/lib/payroll/adaptacion";
+import { cargarAdaptacion } from "@/lib/payroll/adaptacion-bd";
 import { cn } from "@/lib/utils";
 
 export default async function DetallePlanillaPage({
@@ -123,6 +128,19 @@ export default async function DetallePlanillaPage({
   // sólo con la planilla aprobada (no se paga un borrador).
   const puedeArchivoBanco = !parcial && ["APROBADA", "PAGADA"].includes(planilla.estado) && puede(usuario, "planillas.pagar");
 
+  // Período de adaptación (pedido de Edbin, 2026-12-07): una pagada del primer mes se reabre
+  // para corregirla en vez de anularla. Y mientras se corrige, la planilla lo dice.
+  const adaptacion = planilla.estado === "PAGADA" ? await cargarAdaptacion(prisma) : null;
+  const reabrible = !parcial && puede(usuario, "planillas.anular_pagada") && puedeReabrirPagada(planilla, adaptacion, hoyHN()).ok;
+  const reabierta = planilla.estado === "BORRADOR" || planilla.estado === "CALCULADA" || planilla.estado === "APROBADA"
+    ? await prisma.auditLog.findFirst({
+      where: { tabla: "Planilla", registroId: planilla.id, valorNuevo: { path: ["reabiertaEnAdaptacion"], equals: true } },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true, usuarioEmail: true, valorNuevo: true },
+    })
+    : null;
+  const motivoReapertura = (reabierta?.valorNuevo as { motivo?: string } | null)?.motivo;
+
   type Detalle = NonNullable<typeof planilla>["detalles"][number];
 
   // Cada deducción por su tipo, como en la planilla de la empresa: lo guardado al calcular.
@@ -151,10 +169,23 @@ export default async function DetallePlanillaPage({
   const detalleIngresos = vista.ingresos === "todo";
   const detalleDeducciones = vista.deducciones === "todo";
 
+  // Las horas extra al 25, 50, 75 y 100 %, cada recargo en su columna junto al total en
+  // lempiras (pedido de Edbin, 2026-12-07). Con el detalle de ingresos y el interruptor
+  // encendido. Sólo las horas que reproducen lo pagado, como en el comprobante: `null` es
+  // una línea que pagó horas extra pero hoy no se puede separar.
+  const pagaHorasExtra = planilla.detalles.some((d) => money(d.montoHorasExtra).greaterThan(0));
+  const recargos = detalleIngresos && vista.horas === "recargo" && pagaHorasExtra
+    ? await horasPorRecargoDeLineas(prisma, planilla.detalles.map((d) => ({ ...d, planilla })))
+    : null;
+  const horasDe = (d: Detalle) => recargos?.get(claveDeLinea(d));
+  const recargosVisibles = RECARGOS.filter((r) => planilla.detalles.some((d) => (horasDe(d)?.[r.clave] ?? 0) > 0));
+  const separarHoras = recargosVisibles.length > 0;
+  const sinSeparar = separarHoras ? planilla.detalles.filter((d) => horasDe(d) === null) : [];
+
   // Las columnas de montos, en grupos con su rótulo encima: con 20 columnas, el grupo dice
   // dónde se está. Una columna que nadie tiene no se muestra (sólo ruido de ceros).
   type GrupoColumna = "ingresos" | "ley" | "empleado" | "deducciones" | "totales";
-  interface ColumnaMonto { titulo: string; grupo: GrupoColumna; valor: (d: Detalle) => Money | number | string | { toString(): string }; fuerte?: boolean; total?: boolean }
+  interface ColumnaMonto { titulo: string; grupo: GrupoColumna; valor: (d: Detalle) => Money | number | string | { toString(): string }; fuerte?: boolean; total?: boolean; horas?: boolean }
   const siHay = (titulo: string, grupo: GrupoColumna, valor: (d: Detalle) => Money | number | string | { toString(): string }): ColumnaMonto[] =>
     hayAlguno(valor) ? [{ titulo, grupo, valor }] : [];
   const columnas: ColumnaMonto[] = [
@@ -162,7 +193,9 @@ export default async function DetallePlanillaPage({
     ...(detalleIngresos
       ? [
           ...siHay("Salario", "ingresos", (d) => d.salarioBase),
-          ...siHay("Monto h. extra", "ingresos", (d) => d.montoHorasExtra),
+          // Las horas de cada recargo y, después, el total en lempiras.
+          ...recargosVisibles.map((r): ColumnaMonto => ({ titulo: `Horas ${r.porcentaje} %`, grupo: "ingresos", valor: (d) => horasDe(d)?.[r.clave] ?? 0, horas: true })),
+          ...siHay(separarHoras ? "Total h. extra" : "Monto h. extra", "ingresos", (d) => d.montoHorasExtra),
           ...siHay("Bonificaciones", "ingresos", (d) => d.bonificaciones),
           ...siHay("Otros ingresos", "ingresos", (d) => d.otrosIngresos),
           ...siHay("Comisiones", "ingresos", (d) => d.comisiones),
@@ -184,7 +217,8 @@ export default async function DetallePlanillaPage({
       : [{ titulo: "Total ded.", grupo: "deducciones" as const, valor: (d: Detalle) => d.totalDeducciones, total: true }]),
     { titulo: "Neto", grupo: "totales", valor: (d) => d.salarioNeto, fuerte: true },
   ];
-  const conHorasExtra = detalleIngresos && planilla.detalles.some((d) => Number(d.horasExtra) !== 0);
+  // Separadas por recargo, sus columnas reemplazan a la del total de horas.
+  const conHorasExtra = detalleIngresos && !separarHoras && planilla.detalles.some((d) => Number(d.horasExtra) !== 0);
   // Las comisiones no pagan días: la columna sólo diría cero.
   const conDias = !deComisiones;
   const antesDeMontos = Number(conDias) + Number(conHorasExtra);
@@ -236,6 +270,11 @@ export default async function DetallePlanillaPage({
   const celdaMonto = (m: Money) => m.isZero()
     ? <><span aria-hidden="true" className="text-gray-300">–</span><span className="sr-only">0.00</span></>
     : formatMonto(m);
+  // Las horas, sin «.00»: «6», «2.5».
+  const celdaHoras = (m: Money) => m.isZero()
+    ? <><span aria-hidden="true" className="text-gray-300">–</span><span className="sr-only">0</span></>
+    : m.toNumber().toLocaleString("es-HN", { maximumFractionDigits: 2 });
+  const celda = (c: ColumnaMonto, m: Money) => (c.horas ? celdaHoras(m) : celdaMonto(m));
   // Cálculo personalizado: de dónde salió el ISR de la línea, al pasar el ratón.
   const explicarIsr = (j: unknown): string | undefined => {
     const x = j as DetalleIsrPersonalizado | null;
@@ -254,9 +293,10 @@ export default async function DetallePlanillaPage({
     if (alcance.divisionId) q.set("divisionId", alcance.divisionId);
     if (alcance.departamentoId) q.set("departamentoId", alcance.departamentoId);
     if (separar) q.set("porDivision", "1");
-    // La impresa, en el mismo orden que la pantalla.
+    // La impresa, en el mismo orden que la pantalla y con las horas por recargo si están encendidas.
     q.set("orden", vista.orden);
     q.set("dir", vista.dir);
+    if (vista.horas === "recargo" && pagaHorasExtra) q.set("horas", "recargo");
     return `/api/reportes?${q.toString()}`;
   };
   const puedeImprimir = planilla.estado !== "ANULADA" && puede(usuario, "reportes.ver");
@@ -305,6 +345,8 @@ export default async function DetallePlanillaPage({
               puedeAnular={puede(usuario, "planillas.anular")}
               puedeReabrir={puede(usuario, "planillas.reabrir")}
               puedeAnularPagada={puede(usuario, "planillas.anular_pagada")}
+              reabrirParaCorregir={reabrible && adaptacion ? { mes: nombreDelMes(adaptacion.mes), plazo: plazoAdaptacion(adaptacion) } : undefined}
+              reabierta={!!reabierta}
               empleados={totalLineas}
               neto={formatCurrency(planilla.totalNeto)}
               comisiones={deComisiones}
@@ -322,6 +364,24 @@ export default async function DetallePlanillaPage({
           pagada={{ por: firmante(planilla.pagadoPor), el: planilla.fechaPago }}
           comisiones={deComisiones}
         />
+      )}
+
+      {reabrible && adaptacion && (
+        <p role="status" className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900" data-adaptacion-aviso>
+          Período de adaptación: esta planilla de {nombreDelMes(adaptacion.mes)} se puede reabrir para corregirla {plazoAdaptacion(adaptacion)},
+          con «Reabrir para corregir». Fuera de ese período, una planilla pagada sólo se anula.
+        </p>
+      )}
+
+      {reabierta && (
+        <div role="status" className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900" data-reabierta-adaptacion>
+          <p className="font-semibold">Esta planilla estaba pagada y se reabrió para corregirla (período de adaptación).</p>
+          <p className="mt-1">
+            La reabrió {reabierta.usuarioEmail ?? "un usuario"} el {formatDateTime(reabierta.createdAt)}{motivoReapertura ? `, con el motivo «${motivoReapertura}»` : ""}.
+            Ya no cuenta como pagada: cuando esté correcta, confirme, apruebe y márquela como pagada otra vez, y vuelva a enviar los
+            comprobantes. No se puede descartar; si no se va a pagar, anúlela. Cómo estaba cada línea al pagarse queda en la bitácora.
+          </p>
+        </div>
       )}
 
       {parcial && (
@@ -476,13 +536,19 @@ export default async function DetallePlanillaPage({
 
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-          <VistaPlanillaControles vista={vista} />
+          <VistaPlanillaControles vista={vista} conHorasExtra={pagaHorasExtra} />
           {puede(usuario, "deducciones.configurar") && <OrdenDeducciones enPlanilla={tipos} />}
         </div>
         <p className="text-xs text-gray-500" data-orden-planilla>
           En cada departamento, {describirOrden(vista)}. Montos en lempiras.
           {(!detalleIngresos || !detalleDeducciones) && " Con el detalle apagado, el grupo muestra sólo su total."}
         </p>
+        {sinSeparar.length > 0 && (
+          <p className="text-xs text-amber-800" data-horas-sin-separar>
+            No se pueden separar por recargo las horas extra de {sinSeparar.length <= 5 ? sinSeparar.map((d) => nombres.get(d.id)).join(", ") : `${sinSeparar.length} empleados`}:
+            las horas registradas hoy no dan lo que se pagó{enRevision ? "; Recalcular las pone al día" : ""}. Su monto sí está en «Total h. extra».
+          </p>
+        )}
       </div>
 
       <div className="panel overflow-hidden">
@@ -503,7 +569,7 @@ export default async function DetallePlanillaPage({
                 {columnas.map((c, j) => (
                   // Un nombre largo («Préstamo BANCATLAN») se parte en dos líneas en vez de ensanchar la tabla.
                   <th key={c.titulo} data-divide={empiezaGrupo[j] ? "" : undefined} className={cn("num px-3 align-bottom", empiezaGrupo[j] && "border-l border-gray-200", (c.fuerte || c.total) && "text-gray-900",
-                    !c.fuerte && c.titulo.length > 10 && "min-w-[6.5rem] whitespace-normal")}>{c.titulo}</th>
+                    !c.fuerte && !c.horas && c.titulo.length > 10 && "min-w-[6.5rem] whitespace-normal")}>{c.titulo}</th>
                 ))}
               </tr>
             </thead>
@@ -538,7 +604,7 @@ export default async function DetallePlanillaPage({
                       </td>
                       {antesDeMontos > 0 && <td colSpan={antesDeMontos} />}
                       {montos(e.grupo.items).map((m, j) => (
-                        <td key={j} className={cn("num whitespace-nowrap px-3 py-2", empiezaGrupo[j] && "border-l border-gray-200")}>{celdaMonto(m)}</td>
+                        <td key={j} className={cn("num whitespace-nowrap px-3 py-2", empiezaGrupo[j] && "border-l border-gray-200")}>{celda(columnas[j], m)}</td>
                       ))}
                       <td className="border-l border-gray-200" />
                     </tr>
@@ -558,12 +624,23 @@ export default async function DetallePlanillaPage({
                   {conDias && <td className="num px-3 py-2">{Number(d.diasTrabajados).toFixed(0)}</td>}
                   {conHorasExtra && <td className="num px-3 py-2">{Number(d.horasExtra) === 0 ? celdaMonto(CERO) : Number(d.horasExtra).toFixed(1)}</td>}
                   {columnas.map((c, j) => {
+                    // Pagó horas extra que hoy no se pueden separar: una celda en lugar de las de cada recargo.
+                    if (c.horas && horasDe(d) === null) {
+                      if (columnas[j - 1]?.horas) return null;
+                      return (
+                        <td key={c.titulo} colSpan={recargosVisibles.length} data-sin-separar=""
+                          title="Las horas registradas hoy no dan lo que se pagó: sólo vale el monto."
+                          className={cn("whitespace-nowrap px-3 py-2 text-center text-gray-500", empiezaGrupo[j] && "border-l border-gray-200")}>
+                          {Number(d.horasExtra).toLocaleString("es-HN", { maximumFractionDigits: 2 })} h sin separar
+                        </td>
+                      );
+                    }
                     const aviso = avisoDeCelda(d, c.titulo);
                     return (
                     <td key={c.titulo} className={cn("num whitespace-nowrap px-3 py-2", empiezaGrupo[j] && "border-l border-gray-200", c.total && "font-medium text-gray-900",
                       c.fuerte && "font-semibold text-gray-900", aviso && "bg-amber-50 font-medium text-amber-900")}
                       title={c.titulo === "ISR" ? explicarIsr(d.isrDetalle) : aviso} data-aviso-celda={aviso ? "" : undefined}>
-                      {celdaMonto(money(c.valor(d) as number))}
+                      {celda(c, money(c.valor(d) as number))}
                       {c.titulo === "IHSS" && d.ihssFijo && (
                         <span className="block text-xs text-gray-500" title="Monto fijo pactado en la ficha del empleado">
                           fijo
@@ -592,7 +669,7 @@ export default async function DetallePlanillaPage({
                   {hayFiltro ? "Totales del filtro" : "Totales"}
                 </td>
                 {montos(planilla.detalles).map((m, j) => (
-                  <td key={j} className={cn("num whitespace-nowrap px-3 py-3", empiezaGrupo[j] && "border-l border-gray-200", columnas[j].fuerte && "text-blue-800")}>{celdaMonto(m)}</td>
+                  <td key={j} className={cn("num whitespace-nowrap px-3 py-3", empiezaGrupo[j] && "border-l border-gray-200", columnas[j].fuerte && "text-blue-800")}>{celda(columnas[j], m)}</td>
                 ))}
                 <td className="border-l border-gray-200" />
               </tr>

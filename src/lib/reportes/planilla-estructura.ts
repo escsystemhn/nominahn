@@ -5,7 +5,9 @@
  */
 
 import { agruparPorEstructura, aplanarEstructura, etiquetasNiveles, type GrupoEstructura, type NivelesEstructura, type Ubicacion, type Unidad } from "@/lib/organizacion/estructura";
-import { aNumero, CERO, sumarPor, type Money } from "@/lib/payroll/money";
+import { aNumero, CERO, money, sumarPor, type Money } from "@/lib/payroll/money";
+import { RECARGOS, type HorasPorRecargo } from "@/lib/payroll/horas-extra-periodo";
+import type { HorasExtraPorJornada } from "@/lib/payroll/calculos-hn";
 import { columnasDeDeducciones } from "@/lib/payroll/deducciones-de-linea";
 import { formatCurrency } from "@/lib/utils";
 import type { HojaReporte, MetaFila } from "./salida-celdas";
@@ -32,7 +34,14 @@ export interface LineaPlanilla {
   dias: number;
   /** Salario ordinario del período, por los días con derecho a salario. */
   salario: Money;
+  /** El monto de las horas extra. */
   horasExtra: Money;
+  /**
+   * Las horas extra por recargo, sólo si se pidieron separadas (pedido de Edbin, 2026-12-07):
+   * las de cada recargo si reproducen lo pagado; `null` si pagó horas extra pero hoy no se
+   * pueden separar. Sin él, la línea no pagó horas extra o no se pidieron.
+   */
+  horasRecargo?: HorasExtraPorJornada | null;
   /** Bonificaciones y otros ingresos. */
   otrosIngresos: Money;
   /** Lo de una planilla de comisiones. Opcional: sin él, cero. */
@@ -53,6 +62,9 @@ export interface LineaPlanilla {
   patronal: Money;
 }
 
+const sumarHoras = (a: HorasExtraPorJornada | undefined, b: HorasExtraPorJornada): HorasPorRecargo =>
+  Object.fromEntries(RECARGOS.map(({ clave }) => [clave, Math.round(((a?.[clave] ?? 0) + (b[clave] ?? 0)) * 100) / 100])) as HorasPorRecargo;
+
 const SUMABLES = ["salario", "horasExtra", "otrosIngresos", "devengado", "ihss", "rap", "isr", "vecinal", "ausencias", "incapacidad", "deducciones", "neto", "patronal"] as const;
 
 /**
@@ -71,6 +83,11 @@ export function consolidarPorEmpleado(lineas: readonly LineaPlanilla[]): LineaPl
     actual.dias += l.dias;
     for (const k of SUMABLES) actual[k] = actual[k].plus(l[k]);
     if (l.comisiones) actual.comisiones = (actual.comisiones ?? CERO).plus(l.comisiones);
+    // Si una de sus líneas no se pudo separar, la suma tampoco: sólo queda el monto.
+    if (l.horasRecargo !== undefined) {
+      const a = actual.horasRecargo;
+      actual.horasRecargo = a === null || l.horasRecargo === null ? null : sumarHoras(a, l.horasRecargo);
+    }
     for (const [nombre, monto] of l.porTipo) actual.porTipo.set(nombre, (actual.porTipo.get(nombre) ?? CERO).plus(monto));
   }
   return [...porClave.values()];
@@ -113,10 +130,37 @@ const agrupar = (lineas: LineaPlanilla[], niveles: NivelesEstructura) => agrupar
 const L = (m: Money) => formatCurrency(aNumero(m));
 const personas = (lineas: LineaPlanilla[]) => new Set(lineas.map((l) => l.empleadoId)).size;
 
-/** Una columna de montos de la planilla detallada. */
+/** Una columna de montos de la planilla detallada; o de horas, que se escriben sin «L». */
 export interface ColumnaDetalle {
   titulo: string;
   valor: (l: LineaPlanilla) => Money;
+  formato?: "horas";
+}
+
+/** Las horas de un recargo; nada si la línea no las tiene o no se pudieron separar. */
+const horasDe = (clave: keyof HorasPorRecargo) => (l: LineaPlanilla): Money => money(l.horasRecargo?.[clave] ?? 0);
+
+/**
+ * Las horas al 25, 50, 75 y 100 %, sólo los recargos que alguien tiene, si se pidieron
+ * separadas; y entonces el monto se llama «Total h. extra». Sin ninguna línea que se pueda
+ * separar, sólo el monto, como siempre.
+ */
+function columnasHorasExtra(lineas: readonly LineaPlanilla[]): ColumnaDetalle[] {
+  const horas = RECARGOS.filter((r) => lineas.some((l) => (l.horasRecargo?.[r.clave] ?? 0) > 0))
+    .map((r): ColumnaDetalle => ({ titulo: `Horas ${r.porcentaje} %`, valor: horasDe(r.clave), formato: "horas" }));
+  return [...horas, { titulo: horas.length ? "Total h. extra" : "Horas extra", valor: (l) => l.horasExtra }];
+}
+
+/**
+ * La nota de las líneas que pagaron horas extra pero no se pudieron separar: las horas que
+ * hay hoy no dan lo que se pagó (se corrigió un marcaje o se volvió a importar el formato).
+ * Va debajo del título en lugar de «N registros», así que empieza por esa cuenta.
+ */
+export function notaHorasSinSeparar(lineas: readonly LineaPlanilla[]): string | undefined {
+  const sin = lineas.filter((l) => l.horasRecargo === null);
+  if (!sin.length || !lineas.some((l) => l.horasRecargo)) return undefined;
+  const quienes = sin.length <= 5 ? sin.map((l) => l.nombre).join(", ") : `${sin.length} empleados`;
+  return `${lineas.length} registros. Horas extra sin separar por recargo: ${quienes}; las horas registradas hoy no dan lo que se pagó y su monto va en «Total h. extra»`;
 }
 
 /**
@@ -135,7 +179,7 @@ export function columnasDetalle(lineas: readonly LineaPlanilla[], ordenTipos: re
     soloComisiones && !hay(valor) ? [] : [{ titulo, valor }];
   return [
     ...siAplica("Salario", (l) => l.salario),
-    ...siAplica("Horas extra", (l) => l.horasExtra),
+    ...(soloComisiones && !hay((l) => l.horasExtra) ? [] : columnasHorasExtra(lineas)),
     ...siAplica("Otros ingresos", (l) => l.otrosIngresos),
     ...(hay(comisiones) ? [{ titulo: "Comisiones", valor: comisiones }] : []),
     { titulo: "Total devengado", valor: (l) => l.devengado },
@@ -153,7 +197,10 @@ export function columnasDetalle(lineas: readonly LineaPlanilla[], ordenTipos: re
 
 export const cabecerasDetalle = (cols: readonly ColumnaDetalle[]) => ["Empleado", "Días trab.", ...cols.map((c) => c.titulo)];
 
-const montosDetalle = (ls: LineaPlanilla[], cols: readonly ColumnaDetalle[]) => cols.map((c) => L(sumarPor(ls, c.valor)));
+/** «6», «2.5»: sin separador de miles, para que el Excel las tome como número; el cero, vacío. */
+const horas = (m: Money) => (m.isZero() ? "" : String(Math.round(aNumero(m) * 100) / 100));
+const montosDetalle = (ls: LineaPlanilla[], cols: readonly ColumnaDetalle[]) =>
+  cols.map((c) => (c.formato === "horas" ? horas(sumarPor(ls, c.valor)) : L(sumarPor(ls, c.valor))));
 const vacias = (cols: readonly ColumnaDetalle[]) => cols.map(() => "");
 
 /** «15», «14.5»: los días pueden traer medio día. */
@@ -283,7 +330,7 @@ export function hojasPlanillaDetallada(lineas: LineaPlanilla[], niveles: Niveles
   const cols = columnasDetalle(consolidadas, ordenTipos);
   const detalle = filasDetalle(agrupar(porNombre(consolidadas), niveles), cols);
   return [
-    { nombre: "", pestana: "Detalle", cabeceras: cabecerasDetalle(cols), ...detalle },
+    { nombre: "", pestana: "Detalle", descripcion: notaHorasSinSeparar(consolidadas), cabeceras: cabecerasDetalle(cols), ...detalle },
     { nombre: "Resumen de la planilla", pestana: "Resumen", descripcion: descripcionResumen(lineas, niveles), ...tablaResumenPorEmpresa(lineas, niveles, cols) },
   ];
 }
@@ -308,7 +355,7 @@ export function hojasPorDivision(
   for (const sucursal of agrupar(porNombre(consolidadas), niveles)) {
     const conDivisiones = sucursal.hijos.some((h) => h.nivel === "DIVISION");
     if (!conDivisiones) {
-      hojas.push({ nombre: sucursal.nombre, pestana: sucursal.nombre, ...tablaDetalle(sucursal.hijos, sucursal.items, `TOTAL ${sucursal.nombre}`, cols) });
+      hojas.push({ nombre: sucursal.nombre, pestana: sucursal.nombre, descripcion: notaHorasSinSeparar(sucursal.items), ...tablaDetalle(sucursal.hijos, sucursal.items, `TOTAL ${sucursal.nombre}`, cols) });
       continue;
     }
     for (const division of sucursal.hijos) {
@@ -316,6 +363,7 @@ export function hojasPorDivision(
       hojas.push({
         nombre: `${sucursal.nombre} / ${division.nombre}${rtn ? `, RTN ${rtn}` : ""}`,
         pestana: division.nombre,
+        descripcion: notaHorasSinSeparar(division.items),
         ...tablaDetalle(division.hijos, division.items, `TOTAL ${division.nombre}`, cols),
       });
     }

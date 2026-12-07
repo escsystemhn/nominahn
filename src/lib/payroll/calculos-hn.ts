@@ -549,6 +549,14 @@ export function salarioHora(salarioMensual: MoneyInput, jornadaHoras: number = J
 }
 
 /**
+ * Sobre qué hora se paga el recargo del 75 %: la NOCTURNA (salario ÷ 30 ÷ 6), la regla de
+ * hoy; o la DIURNA, como se pagaba antes de la auditoría de noviembre (commit 1395a93c,
+ * 2026-11-11). El motor sólo calcula con la de hoy; la de antes sirve para reconocer, en
+ * el comprobante y en la planilla, lo que se pagó con ella.
+ */
+export type BaseHoraNocturna = "nocturna" | "diurna";
+
+/**
  * Importe de las horas extra del período.
  *
  * `jornadaHoras` es la jornada DIURNA ordinaria (8 h por omisión): da la hora de
@@ -558,9 +566,10 @@ export function salarioHora(salarioMensual: MoneyInput, jornadaHoras: number = J
 export function calcularMontoHorasExtra(
   salarioMensual: MoneyInput,
   horas: HorasExtraPorJornada | number,
-  jornadaHoras: number = JORNADA_HORAS
+  jornadaHoras: number = JORNADA_HORAS,
+  baseNocturna: BaseHoraNocturna = "nocturna"
 ): Money {
-  const t = importesHorasExtra(salarioMensual, horas, jornadaHoras);
+  const t = importesHorasExtra(salarioMensual, horas, jornadaHoras, baseNocturna);
   return redondear(sumar(t.diurnas, t.mixtas, t.nocturnas, t.feriado));
 }
 
@@ -571,11 +580,12 @@ export function calcularMontoHorasExtra(
 export function importesHorasExtra(
   salarioMensual: MoneyInput,
   horas: HorasExtraPorJornada | number,
-  jornadaHoras: number = JORNADA_HORAS
+  jornadaHoras: number = JORNADA_HORAS,
+  baseNocturna: BaseHoraNocturna = "nocturna"
 ): Record<keyof HorasExtraPorJornada, Money> {
   const h = normalizarHorasExtra(horas);
   const horaDiurna = salarioHora(salarioMensual, jornadaHoras);
-  const horaNocturna = salarioHora(salarioMensual, HORAS_JORNADA_NOCTURNA);
+  const horaNocturna = baseNocturna === "diurna" ? horaDiurna : salarioHora(salarioMensual, HORAS_JORNADA_NOCTURNA);
 
   const tramo = (hora: Money, cantidad: number | undefined, recargo: number): Money =>
     cantidad && cantidad > 0 ? hora.times(cantidad).times(1 + recargo) : CERO;

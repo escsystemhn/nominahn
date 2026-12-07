@@ -18,6 +18,9 @@ import { z } from "zod";
 import { parsearBody } from "@/lib/http/validar";
 import { EstadoPlanilla as EstadoPlanillaEnum } from "@prisma/client";
 import { encolarPorTransicion, procesarEnSegundoPlano } from "@/lib/sap/envio";
+import { puedeReabrirPagada } from "@/lib/payroll/adaptacion";
+import { cargarAdaptacion, MOTIVO_NO_DESCARTAR_REABIERTA, reabiertasEnAdaptacion } from "@/lib/payroll/adaptacion-bd";
+import { hoyHN } from "@/lib/utils";
 import {
   aplicarCobros,
   calcularLineas,
@@ -133,8 +136,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (observaciones !== undefined) data.observaciones = observaciones;
 
   // ─── Cambio de estado ───────────────────────────────────────────────────────
+  // Una pagada vuelve a borrador sólo en el período de adaptación (pedido de Edbin, 2026-12-07).
+  const reabrePagada = estadoActual === "PAGADA" && estado === "BORRADOR";
+  if (reabrePagada) {
+    const decision = puedeReabrirPagada(planilla, await cargarAdaptacion(prisma), hoyHN());
+    if (!decision.ok) return NextResponse.json({ error: decision.motivo }, { status: 409 });
+  }
   if (estado && estado !== estadoActual) {
-    const validacion = validarTransicion(estadoActual, estado, g.usuario.permisos, { motivo });
+    const validacion = validarTransicion(estadoActual, estado, g.usuario.permisos, { motivo, adaptacion: reabrePagada });
     if (!validacion.ok) {
       return NextResponse.json({ error: validacion.error }, { status: validacion.status });
     }
@@ -163,6 +172,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       data.hashCalculo = null;
       data.aprobadoPor = null;
     }
+    // Reabierta en el período de adaptación: deja de estar pagada hasta que se pague de nuevo.
+    if (reabrePagada) {
+      data.fechaPago = null;
+      data.pagadoPor = null;
+    }
 
     if (estado === "ANULADA") {
       data.anuladaPor = usuarioId;
@@ -176,6 +190,19 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 
   const vuelveABorrador = estado === "BORRADOR" && estadoActual !== "BORRADOR";
+
+  // Al reabrir una pagada, la bitácora guarda cómo estaba cada línea al pagarse: al
+  // recalcular se reescriben, y es lo que se pagó la primera vez.
+  const lineasPagadas = reabrePagada
+    ? await prisma.planillaDetalle.findMany({
+      where: { planillaId: id },
+      select: {
+        empleadoId: true, empleado: { select: { codigo: true } }, diasTrabajados: true, salarioBase: true, horasExtra: true, montoHorasExtra: true,
+        bonificaciones: true, otrosIngresos: true, comisiones: true, totalBruto: true, ihssEmpleado: true, ivmEmpleado: true, rapEmpleado: true,
+        isr: true, impuestoVecinal: true, deducciones: true, ausencias: true, incapacidad: true, totalDeducciones: true, salarioNeto: true,
+      },
+    })
+    : null;
 
   // Volver a borrador cambiaría importes que SAP ya tiene: ese camino es anular,
   // que genera el reverso.
@@ -296,11 +323,19 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       observaciones: planilla.observaciones,
       hashCalculo: planilla.hashCalculo,
       totalNeto: planilla.totalNeto,
+      ...(lineasPagadas
+        ? {
+          fechaPago: planilla.fechaPago, pagadoPor: planilla.pagadoPor, totalBruto: planilla.totalBruto, totalDeducciones: planilla.totalDeducciones,
+          lineas: lineasPagadas.map(({ empleado, ...l }) => ({ codigo: empleado.codigo, ...l })),
+        }
+        : {}),
     },
     valorNuevo: {
       ...data,
       transicion: estado ? claveTransicion(estadoActual, estado) : undefined,
       motivo: motivo ?? undefined,
+      // Para avisarlo en la planilla mientras se corrige.
+      reabiertaEnAdaptacion: reabrePagada || undefined,
       // Queda constancia de cuántas deducciones se devolvieron: es dinero del
       // trabajador y debe poder conciliarse contra el rastro.
       deduccionesRevertidas: deduccionesRevertidas || undefined,
@@ -337,6 +372,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   }
   if (planilla._count.enviosSap > 0) {
     return NextResponse.json({ error: "Este borrador tiene envíos a SAP en su historial: anúlelo en vez de descartarlo." }, { status: 409 });
+  }
+  if ((await reabiertasEnAdaptacion(prisma, [id])).size) {
+    return NextResponse.json({ error: MOTIVO_NO_DESCARTAR_REABIERTA }, { status: 409 });
   }
 
   await prisma.$transaction(async (tx) => {

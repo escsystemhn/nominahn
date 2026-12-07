@@ -13,7 +13,7 @@
 import { money, aNumero, sumar, type Money, type MoneyInput } from "./money";
 import type { DatosBoleta } from "./comprobante";
 import { columnasDeDeducciones, deduccionesPorNombre } from "./deducciones-de-linea";
-import { calcularMontoHorasExtra, importesHorasExtra, type HorasExtraPorJornada } from "./calculos-hn";
+import { calcularMontoHorasExtra, importesHorasExtra, type BaseHoraNocturna, type HorasExtraPorJornada } from "./calculos-hn";
 import { RECARGOS, textoHoras } from "./horas-extra-periodo";
 import { montoALetras } from "@/lib/documentos/numero-letras";
 import { formatCurrency, formatDate, formatDateTime, nombreCompleto } from "@/lib/utils";
@@ -148,7 +148,7 @@ export const EMPLEADO_BOLETA = {
  * primer cambio posterior; si no, el de hoy. Así un comprobante viejo no muestra el
  * sueldo de ahora. Sin el sueldo del empleado, `null` (el comprobante no lo imprime).
  */
-export function sueldoMensualAlPeriodo(empleado: ContextoBoleta["empleado"], fechaFin: Date) {
+export function sueldoMensualAlPeriodo(empleado: Pick<ContextoBoleta["empleado"], "salarioBase" | "historialSalarios">, fechaFin: Date) {
   if (empleado.salarioBase === undefined || empleado.salarioBase === null) return null;
   const posterior = (empleado.historialSalarios ?? [])
     .filter((h) => h.fechaCambio.getTime() > fechaFin.getTime())
@@ -260,6 +260,31 @@ function deduccionesDelEmpleado(detalle: DetalleBoleta, ctx: ContextoBoleta): Ar
 }
 
 /**
+ * Si las horas por recargo de hoy reproducen al centavo lo que pagó la línea: las mismas
+ * horas en total y el mismo importe con el sueldo de aquel período. Si después se corrigió
+ * un marcaje o se volvió a importar el formato de ese período, no: mostrarlas separadas
+ * inventaría un reparto. Lo usan el comprobante y la planilla en pantalla e impresa.
+ *
+ * Devuelve con qué regla se pagó el 75 %: la de hoy o, si la línea tiene horas nocturnas y
+ * se calculó antes del 2026-11-11, la de antes, sobre la hora diurna (pedido de Edbin,
+ * 2026-12-07). `null`: con ninguna.
+ */
+export function reglaQueReproduce(
+  linea: { montoHorasExtra: MoneyInput; horasExtra?: MoneyInput | null },
+  h: HorasExtraBoleta | null | undefined,
+  sueldo: Money | null,
+): BaseHoraNocturna | null {
+  const pagado = money(linea.montoHorasExtra);
+  if (!h || !sueldo || !pagado.greaterThan(0)) return null;
+  const centesimas = (v: MoneyInput) => Math.round(Number(v) * 100);
+  const horas = RECARGOS.reduce((s, r) => s + (h.horas[r.clave] ?? 0), 0);
+  if (horas <= 0 || centesimas(horas) !== centesimas(linea.horasExtra ?? 0)) return null;
+  // Sin horas nocturnas las dos reglas dan lo mismo: basta la de hoy.
+  const reglas: BaseHoraNocturna[] = (h.horas.nocturnas ?? 0) > 0 ? ["nocturna", "diurna"] : ["nocturna"];
+  return reglas.find((r) => calcularMontoHorasExtra(sueldo, h.horas, h.jornadaHoras, r).equals(pagado)) ?? null;
+}
+
+/**
  * Las horas extra por recargo, cada una con sus horas y su importe (pedido de Edbin,
  * 2026-12-07): «Horas extra 25 % (13 h)». Sólo si las horas de hoy reproducen al centavo
  * lo pagado —las mismas horas en total y el mismo importe con el sueldo de aquel período—:
@@ -273,15 +298,13 @@ function deduccionesDelEmpleado(detalle: DetalleBoleta, ctx: ContextoBoleta): Ar
 export function horasExtraPorRecargo(detalle: Pick<DetalleBoleta, "montoHorasExtra" | "horasExtra">, ctx: Pick<ContextoBoleta, "empleado" | "planilla" | "horasExtra">): Array<[string, string]> | null {
   const pagado = money(detalle.montoHorasExtra);
   const h = ctx.horasExtra;
-  if (!h || !pagado.greaterThan(0)) return null;
   const sueldo = sueldoMensualAlPeriodo(ctx.empleado, ctx.planilla.fechaFin);
-  if (!sueldo) return null;
+  const regla = reglaQueReproduce(detalle, h, sueldo);
+  if (!h || !sueldo || !regla) return null;
   const tramos = RECARGOS.map((r) => ({ r, horas: h.horas[r.clave] ?? 0 })).filter((t) => t.horas > 0);
-  const centesimas = (v: MoneyInput) => Math.round(Number(v) * 100);
-  if (!tramos.length || centesimas(tramos.reduce((s, t) => s + t.horas, 0)) !== centesimas(detalle.horasExtra)) return null;
-  if (!calcularMontoHorasExtra(sueldo, h.horas, h.jornadaHoras).equals(pagado)) return null;
 
-  const exactos = importesHorasExtra(sueldo, h.horas, h.jornadaHoras);
+  // Con la regla con que se pagó: cada línea con lo que de verdad se pagó por ella.
+  const exactos = importesHorasExtra(sueldo, h.horas, h.jornadaHoras, regla);
   const enCentavos = tramos.map((t) => exactos[t.r.clave].times(100));
   const centavos: Money[] = enCentavos.map((c) => c.floor());
   const faltan = pagado.times(100).minus(sumar(...centavos)).toNumber();

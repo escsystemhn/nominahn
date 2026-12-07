@@ -332,3 +332,70 @@ describe("cada deducción en su columna, como en la planilla de la empresa", () 
     expect(una.porTipo.get("Vales")!.toFixed(2)).toBe("250.00");
   });
 });
+
+describe("horas extra separadas por recargo (pedido del 2026-12-07)", () => {
+  const conHoras = (nombre: string, division: typeof MAY, departamento: string, monto: number, horasRecargo: LineaPlanilla["horasRecargo"]): LineaPlanilla => {
+    const l = linea(nombre, division, departamento, 20000);
+    return { ...l, horasExtra: money(monto), devengado: l.devengado.plus(monto), neto: l.neto.plus(monto), horasRecargo };
+  };
+  const LINEAS_HE = [
+    conHoras("JUAN PEREZ", MAY, "Administracion", 1000, { diurnas: 6, mixtas: 0, nocturnas: 2, feriado: 0 }),
+    conHoras("CARLOS MEJIA", MAY, "Administracion", 312.5, { diurnas: 4, mixtas: 0, nocturnas: 0, feriado: 0 }),
+    // Pagó horas extra, pero hoy no dan lo pagado.
+    conHoras("FIDEL BULNES", MAY, "Ventas", 300, null),
+    linea("ROGER FLORES", TGU, "Administracion", 22000),
+  ];
+  const [detalle, resumen] = hojasPlanillaDetallada(LINEAS_HE);
+  const col = (t: { cabeceras: string[] }, c: string) => t.cabeceras.indexOf(c);
+  const fila = (t: { datos: string[][] }, nombre: string) => t.datos.find((f) => f[0].startsWith(nombre))!;
+
+  it("cada recargo que alguien tiene, en horas, antes del total en lempiras", () => {
+    expect(detalle.cabeceras.slice(0, 7)).toEqual(["Empleado", "Días trab.", "Salario", "Horas 25 %", "Horas 75 %", "Total h. extra", "Otros ingresos"]);
+    expect(resumen.cabeceras).toEqual(detalle.cabeceras.map((c, i) => (i === 0 ? resumen.cabeceras[0] : c)));
+  });
+
+  it("horas sin «L» ni ceros; el monto como siempre; subtotales y totales suman las horas", () => {
+    const juan = fila(detalle, "JUAN PEREZ");
+    expect([juan[col(detalle, "Horas 25 %")], juan[col(detalle, "Horas 75 %")], txt(juan[col(detalle, "Total h. extra")])]).toEqual(["6", "2", txt("L 1,000.00")]);
+    const roger = fila(detalle, "ROGER FLORES");
+    expect([roger[col(detalle, "Horas 25 %")], roger[col(detalle, "Horas 75 %")]]).toEqual(["", ""]);
+    const sub = fila(detalle, "Subtotal Administracion (2");
+    expect([sub[col(detalle, "Horas 25 %")], sub[col(detalle, "Horas 75 %")], txt(sub[col(detalle, "Total h. extra")])]).toEqual(["10", "2", txt("L 1,312.50")]);
+    const total = fila(resumen, "TOTAL GENERAL");
+    expect([total[col(resumen, "Horas 25 %")], txt(total[col(resumen, "Total h. extra")])]).toEqual(["10", txt("L 1,612.50")]);
+  });
+
+  it("la que no se puede separar: sin horas, con su monto, y la nota lo dice", () => {
+    const fidel = fila(detalle, "FIDEL BULNES");
+    expect([fidel[col(detalle, "Horas 25 %")], fidel[col(detalle, "Horas 75 %")], txt(fidel[col(detalle, "Total h. extra")])]).toEqual(["", "", txt("L 300.00")]);
+    expect(detalle.descripcion).toBe("4 registros. Horas extra sin separar por recargo: FIDEL BULNES; las horas registradas hoy no dan lo que se pagó y su monto va en «Total h. extra»");
+    // Cada división con su nota: la de Tegucigalpa no tiene a nadie sin separar.
+    const [may, tgu] = hojasPorDivision(LINEAS_HE);
+    expect(may.descripcion).toContain("FIDEL BULNES");
+    expect(tgu.descripcion).toBeUndefined();
+  });
+
+  it("en el Excel las horas son números", () => {
+    const numericas = columnasNumericas(detalle.cabeceras, detalle.datos);
+    expect([numericas[col(detalle, "Horas 25 %")], numericas[col(detalle, "Horas 75 %")]]).toEqual([true, true]);
+    expect(valorCelda("2.5")).toEqual({ tipo: "numero", valor: 2.5 });
+  });
+
+  it("sin pedirlas, o sin nadie a quien separar, sólo el monto, como siempre", () => {
+    expect(hojasPlanillaDetallada(LINEAS_HE.map((l) => ({ ...l, horasRecargo: undefined })))[0].cabeceras).toEqual(CABECERAS);
+    const [d] = hojasPlanillaDetallada(LINEAS_HE.map((l) => ({ ...l, horasRecargo: l.horasRecargo === undefined ? undefined : null })));
+    expect(d.cabeceras).toEqual(CABECERAS);
+    expect(d.descripcion).toBeUndefined();
+  });
+
+  it("al juntar dos quincenas se suman las horas; si una no se pudo separar, la suma tampoco", () => {
+    const q1 = conHoras("ANA", MAY, "Ventas", 562.5, { diurnas: 6, mixtas: 0, nocturnas: 0, feriado: 0 });
+    const q2 = conHoras("ANA", MAY, "Ventas", 337.5, { diurnas: 2.5, mixtas: 0, nocturnas: 0, feriado: 1 });
+    const sinExtra = linea("ANA", MAY, "Ventas", 20000);
+    expect(consolidarPorEmpleado([q1, q2])[0].horasRecargo).toEqual({ diurnas: 8.5, mixtas: 0, nocturnas: 0, feriado: 1 });
+    expect(consolidarPorEmpleado([sinExtra, q1])[0].horasRecargo).toEqual({ diurnas: 6, mixtas: 0, nocturnas: 0, feriado: 0 });
+    expect(consolidarPorEmpleado([q1, sinExtra])[0].horasRecargo).toEqual({ diurnas: 6, mixtas: 0, nocturnas: 0, feriado: 0 });
+    expect(consolidarPorEmpleado([q1, { ...q2, horasRecargo: null }])[0].horasRecargo).toBeNull();
+    expect(consolidarPorEmpleado([{ ...q1, horasRecargo: null }, q2])[0].horasRecargo).toBeNull();
+  });
+});

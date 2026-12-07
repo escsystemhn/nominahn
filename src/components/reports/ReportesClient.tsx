@@ -149,6 +149,8 @@ export default function ReportesClient({ conDivisiones, conJerarquia, sucursales
   const niveles = etiquetasNiveles(conJerarquia);
   // Con la jerarquía de nómina, lo normal es imprimir cada empresa aparte.
   const [porDivision, setPorDivision] = useState(conJerarquia);
+  // Las horas extra al 25, 50, 75 y 100 % en su columna, antes del total en lempiras.
+  const [horasPorRecargo, setHorasPorRecargo] = useState(true);
   // Estructura organizacional: hasta dónde se baja y si cuenta a los dados de baja.
   const [detalleEstructura, setDetalleEstructura] = useState<"departamentos" | "puestos" | "empleados">("departamentos");
   const [inactivosEstructura, setInactivosEstructura] = useState(false);
@@ -225,6 +227,7 @@ export default function ReportesClient({ conDivisiones, conJerarquia, sucursales
     if (reporte.planilla !== "no" && filtros.planillaId) q.set("planillaId", filtros.planillaId);
     // Sólo cambia lo que se imprime: en pantalla se sigue viendo el árbol completo.
     if (reporte.id === "planilla-detallada" && conDivisiones && porDivision && formato !== "JSON") q.set("porDivision", "1");
+    if (reporte.id === "planilla-detallada" && horasPorRecargo) q.set("horas", "recargo");
     if (reporte.id === "estructura-organizacional") {
       q.set("detalle", detalleEstructura);
       if (inactivosEstructura) q.set("inactivos", "1");
@@ -402,6 +405,13 @@ export default function ReportesClient({ conDivisiones, conJerarquia, sucursales
             <label className="mt-4 flex items-center gap-2 text-sm text-gray-700">
               <input type="checkbox" checked={porDivision} onChange={(e) => setPorDivision(e.target.checked)} />
               Imprimir cada {niveles.division.toLowerCase()} en hoja aparte (PDF y Excel)
+            </label>
+          )}
+
+          {reporte.id === "planilla-detallada" && (
+            <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
+              <input type="checkbox" checked={horasPorRecargo} onChange={(e) => setHorasPorRecargo(e.target.checked)} data-horas-recargo />
+              Horas extra por recargo (25, 50, 75 y 100 %), con el total en lempiras
             </label>
           )}
 

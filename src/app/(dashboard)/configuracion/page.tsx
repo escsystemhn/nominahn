@@ -8,6 +8,9 @@ import { CLAVE_POLITICA_ASISTENCIA } from "@/lib/asistencia/deducciones/politica
 import { ORDEN_EMPRESA_PRINCIPAL } from "@/lib/empresa";
 import { leerMinutosInactividad } from "@/lib/auth/inactividad-bd";
 import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
+import { CLAVE_ADAPTACION } from "@/lib/payroll/adaptacion";
+import { cargarAdaptacion } from "@/lib/payroll/adaptacion-bd";
+import { hoyHN } from "@/lib/utils";
 
 export default async function ConfiguracionPage({ searchParams }: { searchParams: Promise<{ seccion?: string }> }) {
   const usuario = await requerirPermisoPagina([
@@ -25,6 +28,12 @@ export default async function ConfiguracionPage({ searchParams }: { searchParams
   const puedeSap = puede(usuario, "configuracion.sap");
   const puedeBanco = puede(usuario, "configuracion.editar");
   const conComisiones = puede(usuario, "configuracion.editar") ? await comisionesHabilitadas(prisma) : false;
+  // Período de adaptación: lo ve quien ve o edita la configuración; lo cambia quien además anula pagadas.
+  const hoy = hoyHN();
+  const mesAnterior = new Date(Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  const adaptacion = puedeAlguno(usuario, ["configuracion.ver", "configuracion.editar"])
+    ? { inicial: await cargarAdaptacion(prisma), mesSugerido: mesAnterior, puedeEditar: puede(usuario, "configuracion.editar") && puede(usuario, "planillas.anular_pagada") }
+    : null;
 
   // Quien entra sólo por el correo saliente o los parámetros de ley no recibe los datos de la empresa:
   // se consultan únicamente si los puede ver.
@@ -61,7 +70,7 @@ export default async function ConfiguracionPage({ searchParams }: { searchParams
     // son firmas que el programa administra: no se muestran ni se editan aquí.
     prisma.configuracionSistema.findMany({
       // La política de asistencia tiene su pestaña: su JSON no se muestra en crudo aquí.
-      where: { NOT: [{ clave: { startsWith: "SISTEMA_" } }, { clave: CLAVE_POLITICA_ASISTENCIA }] },
+      where: { NOT: [{ clave: { startsWith: "SISTEMA_" } }, { clave: CLAVE_POLITICA_ASISTENCIA }, { clave: CLAVE_ADAPTACION }] },
       orderBy: { clave: "asc" },
     }),
   ]);
@@ -101,6 +110,7 @@ export default async function ConfiguracionPage({ searchParams }: { searchParams
       puedeRespaldos={puedeRespaldos}
       puedeLimpiarPruebas={puedeLimpiarPruebas}
       comisionesHabilitadas={conComisiones}
+      adaptacion={adaptacion}
       minutosInactividad={minutosInactividad}
       seccionInicial={(await searchParams).seccion}
     />
