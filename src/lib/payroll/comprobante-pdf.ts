@@ -39,8 +39,14 @@ const SEPARACION = 20;
 const ANCHO_LISTA = (ANCHO_UTIL - SEPARACION) / 2;
 /** Las cuatro columnas de datos: código y días, identidad y sueldo, y lo que queda para puesto y departamento. */
 const ANCHO_DATOS = ANCHO_UTIL - ANCHO_DERECHA - SEPARACION; // 360
-const ANCHOS_DATOS: readonly number[] = Object.freeze([60, 80, (ANCHO_DATOS - 140) / 2, (ANCHO_DATOS - 140) / 2]);
+const ANCHOS_DATOS: readonly number[] = Object.freeze([62, 86, (ANCHO_DATOS - 148) / 2, (ANCHO_DATOS - 148) / 2]);
 const MARGEN_DATO = 6;
+/**
+ * Sin relleno a los lados: el espacio entre datos lo da `MARGEN_DATO`. Con «noBorders», pdfmake
+ * agregaba 4 pt a cada lado entre columnas (24 pt en total), la tabla medía 384 pt en vez de
+ * 360 y empujaba el neto fuera del margen derecho (hasta el 2026-12-07).
+ */
+const SIN_RELLENO_LATERAL = { hLineWidth: () => 0, vLineWidth: () => 0, paddingLeft: () => 0, paddingRight: () => 0 };
 /** Renglones que ocupa un valor de 8 pt en su columna (Helvetica: ~4.4 pt por carácter, por arriba). */
 const renglones = (texto: string, ancho: number) => Math.max(1, Math.ceil((texto.length * 4.4) / (ancho - MARGEN_DATO)));
 const ANCHO_FECHA = 130;
@@ -97,7 +103,7 @@ function trabajadorYNeto(d: DatosBoleta): Content {
         stack: [
           { text: d.nombreEmpleado, fontSize: 10.5, bold: true, color: TINTA },
           // Una copia: pdfmake reescribe en su lugar el arreglo de anchos que recibe.
-          filas.length ? { table: { widths: [...ANCHOS_DATOS], body: filas }, layout: "noBorders" } : { text: "" },
+          filas.length ? { table: { widths: [...ANCHOS_DATOS], body: filas }, layout: SIN_RELLENO_LATERAL } : { text: "" },
         ],
       },
       {

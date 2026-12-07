@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { construirBoleta, entidadLegal, nombreArchivoComprobante, sucursalDeBoleta, sueldoMensualAlPeriodo, type DetalleBoleta } from "./boleta";
+import { construirBoleta, entidadLegal, nombreArchivoComprobante, sucursalDeBoleta, sueldoMensualAlPeriodo, type ContextoBoleta, type DetalleBoleta } from "./boleta";
+import { calcularMontoHorasExtra } from "./calculos-hn";
 import { formatCurrency } from "@/lib/utils";
 import { remitenteFormateado } from "@/lib/email/send";
 
@@ -17,14 +18,140 @@ const ctx = {
 };
 const conceptos = (d: DetalleBoleta) => construirBoleta(d, ctx).deducciones.map(([c]) => c);
 
-describe("boleta — IHSS", () => {
-  it("por porcentaje se muestra desglosado en EM e IVM", () => {
-    expect(conceptos(detalle())).toEqual(["IHSS — Enfermedad y Maternidad", "IHSS — Invalidez, Vejez y Muerte"]);
+/** Los importes de unas líneas, sumados (para ver que el comprobante cuadra). */
+const suma = (pares: Array<[string, string]>) => Math.round(pares.reduce((s, [, v]) => s + Number(v.replace(/[^0-9.-]/g, "")), 0) * 100) / 100;
+const cifra = (v: string) => Number(v.replace(/[^0-9.-]/g, ""));
+
+describe("boleta — IHSS en una sola línea (2026-12-07)", () => {
+  it("por porcentaje: EM más IVM, con el total", () => {
+    const b = construirBoleta(detalle({ ihssEmpleado: 297.58, ivmEmpleado: 148.79 }), ctx);
+    expect(b.deducciones).toEqual([["IHSS", formatCurrency(297.58)]]);
   });
 
-  it("con monto fijo se muestra en UNA línea que dice lo que es", () => {
-    expect(conceptos(detalle({ ihssFijo: true, ihssEmpleado: 200, ivmEmpleado: 100 })))
-      .toEqual(["IHSS — monto fijo"]);
+  it("con monto fijo, igual: «IHSS» con lo descontado", () => {
+    expect(construirBoleta(detalle({ ihssFijo: true, ihssEmpleado: 200, ivmEmpleado: 100 }), ctx).deducciones).toEqual([["IHSS", formatCurrency(200)]]);
+  });
+
+  it("quien no cotiza no lleva la línea", () => {
+    expect(conceptos(detalle({ ihssEmpleado: 0, ivmEmpleado: 0, totalDeducciones: 0, salarioNeto: 10000 }))).toEqual([]);
+  });
+});
+
+describe("boleta — los días que no trabajó rebajan el salario, no son una deducción (2026-12-07)", () => {
+  // Quincena de un sueldo de 12,000: 6,000; faltó un día (400) y trabajó 14.
+  const falto = detalle({
+    salarioBase: 6000, ausencias: 400, diasTrabajados: 14, ihssEmpleado: 297.58, ivmEmpleado: 148.79,
+    totalBruto: 6000, totalDeducciones: 697.58, salarioNeto: 5302.42,
+  });
+
+  it("el salario ya viene rebajado y los días trabajados dicen 14", () => {
+    const b = construirBoleta(falto, ctx);
+    expect(b.ingresos).toEqual([["Salario base", formatCurrency(5600)]]);
+    expect(b.diasTrabajados).toBe("14");
+    expect(b.deducciones.map(([n]) => n)).not.toContain("Ausencias");
+  });
+
+  it("los totales bajan lo mismo y el neto no cambia", () => {
+    const b = construirBoleta(falto, ctx);
+    expect(b.totalBruto).toBe(formatCurrency(5600));
+    expect(b.totalDeducciones).toBe(formatCurrency(297.58));
+    expect(b.salarioNeto).toBe(formatCurrency(5302.42));
+    expect(suma(b.ingresos)).toBe(cifra(b.totalBruto));
+    expect(suma(b.deducciones)).toBe(cifra(b.totalDeducciones));
+    expect(Math.round((cifra(b.totalBruto) - cifra(b.totalDeducciones)) * 100) / 100).toBe(cifra(b.salarioNeto));
+  });
+
+  it("sin faltas no cambia nada", () => {
+    const b = construirBoleta(detalle(), ctx);
+    expect(b.ingresos).toEqual([["Salario base", formatCurrency(10000)]]);
+    expect(b.totalBruto).toBe(formatCurrency(10000));
+    expect(b.totalDeducciones).toBe(formatCurrency(297.58));
+  });
+
+  it("si faltó todo el período, el salario no se imprime y el total devengado queda en cero", () => {
+    const b = construirBoleta(detalle({ salarioBase: 6000, ausencias: 6000, diasTrabajados: 0, ihssEmpleado: 0, ivmEmpleado: 0, totalBruto: 6000, totalDeducciones: 6000, salarioNeto: 0 }), ctx);
+    expect(b.ingresos).toEqual([]);
+    expect(b.deducciones).toEqual([]);
+    expect(b.totalBruto).toBe(formatCurrency(0));
+    expect(b.diasTrabajados).toBe("0");
+  });
+
+  it("la incapacidad del IHSS sigue en su línea, con sus días", () => {
+    const b = construirBoleta(detalle({ salarioBase: 6000, ausencias: 400, incapacidad: 800, diasIncapacidadIhss: 2, diasTrabajados: 12, totalBruto: 6000, totalDeducciones: 1497.58, salarioNeto: 4502.42 }), ctx);
+    expect(b.ingresos).toEqual([["Salario base", formatCurrency(5600)]]);
+    expect(b.deducciones.map(([n]) => n)).toEqual(["IHSS", "Incapacidad IHSS (2 días)"]);
+    expect(suma(b.deducciones)).toBe(cifra(b.totalDeducciones));
+  });
+});
+
+describe("boleta — horas extra por recargo, con sus horas (2026-12-07)", () => {
+  // Sueldo de 18,000: la hora diurna vale 75 y la nocturna 100.
+  const empleado: ContextoBoleta["empleado"] = { ...ctx.empleado, salarioBase: 18000 };
+  const horas = { diurnas: 6, mixtas: 4, nocturnas: 2, feriado: 3 };
+  // 6 × 75 × 1.25 + 4 × 75 × 1.5 + 2 × 100 × 1.75 + 3 × 75 × 2
+  const conExtra = detalle({ salarioBase: 9000, montoHorasExtra: 1812.5, horasExtra: 15, totalBruto: 10812.5, totalDeducciones: 297.58, salarioNeto: 10514.92 });
+  const con = (h: typeof horas | Partial<typeof horas>, d = conExtra, emp: typeof empleado = empleado) =>
+    construirBoleta(d, { ...ctx, empleado: emp, horasExtra: { horas: h, jornadaHoras: 8 } });
+
+  it("una línea por recargo, con las horas y su importe, en el orden del formato", () => {
+    expect(con(horas).ingresos).toEqual([
+      ["Salario base", formatCurrency(9000)],
+      ["Horas extra 25 % (6 h)", formatCurrency(562.5)],
+      ["Horas extra 50 % (4 h)", formatCurrency(450)],
+      ["Horas extra 75 % (2 h)", formatCurrency(350)],
+      ["Horas extra 100 % (3 h)", formatCurrency(450)],
+    ]);
+  });
+
+  it("sólo los recargos con horas", () => {
+    const d = detalle({ salarioBase: 9000, montoHorasExtra: 1012.5, horasExtra: 9, totalBruto: 10012.5 });
+    expect(con({ diurnas: 6, feriado: 3 }, d).ingresos.map(([n]) => n)).toEqual(["Salario base", "Horas extra 25 % (6 h)", "Horas extra 100 % (3 h)"]);
+  });
+
+  it("las horas con decimales se escriben como se pagaron", () => {
+    const d = detalle({ salarioBase: 9000, montoHorasExtra: 234.38, horasExtra: 2.5 });
+    expect(con({ diurnas: 2.5 }, d).ingresos[1]).toEqual(["Horas extra 25 % (2.5 h)", formatCurrency(234.38)]);
+  });
+
+  it("los importes suman siempre lo pagado, aunque cada uno se redondee aparte", () => {
+    for (const sueldo of [13456.78, 17000, 21333.33, 22950.5, 31999.99]) {
+      for (const h of [{ diurnas: 7, mixtas: 5, feriado: 1 }, { diurnas: 1, mixtas: 1, nocturnas: 1, feriado: 1 }, { diurnas: 13.5, nocturnas: 2.25 }]) {
+        const pagado = calcularMontoHorasExtra(sueldo, h, 8);
+        const total = Object.values(h).reduce((s, x) => s + x, 0);
+        const b = con(h, detalle({ montoHorasExtra: pagado.toFixed(2), horasExtra: total }), { ...empleado, salarioBase: sueldo });
+        const extra = b.ingresos.filter(([n]) => n.startsWith("Horas extra"));
+        expect(extra.length).toBe(Object.keys(h).length);
+        expect(suma(extra)).toBe(Number(pagado.toFixed(2)));
+      }
+    }
+  });
+
+  it("el centavo del redondeo va a la línea que quedó más cerca de subir; una exacta no se mueve", () => {
+    // Sueldo de 17,000: 3 h al 25 % = 265.625, 2 h al 50 % = 212.50, 1 h al 100 % = 141.666…; el motor paga 619.79.
+    const d = detalle({ montoHorasExtra: 619.79, horasExtra: 6 });
+    expect(con({ diurnas: 3, mixtas: 2, feriado: 1 }, d, { ...empleado, salarioBase: 17000 }).ingresos.slice(1)).toEqual([
+      ["Horas extra 25 % (3 h)", formatCurrency(265.62)],
+      ["Horas extra 50 % (2 h)", formatCurrency(212.5)],
+      ["Horas extra 100 % (1 h)", formatCurrency(141.67)],
+    ]);
+  });
+
+  it("con el sueldo que regía en el período, no el de hoy", () => {
+    const historialSalarios = [{ fechaCambio: new Date("2026-10-01T00:00:00Z"), salarioAnterior: 18000 }];
+    expect(con(horas, conExtra, { ...empleado, salarioBase: 25000, historialSalarios }).ingresos[1][0]).toBe("Horas extra 25 % (6 h)");
+  });
+
+  it("si las horas de hoy ya no dan lo pagado, una sola línea con el total", () => {
+    // Otra cantidad de horas (se corrigió un marcaje después).
+    expect(con({ ...horas, diurnas: 7 }).ingresos[1]).toEqual(["Horas extraordinarias", formatCurrency(1812.5)]);
+    // Las mismas 15 horas, pero repartidas de otra forma: el importe no cuadra.
+    expect(con({ diurnas: 10, mixtas: 2, nocturnas: 0, feriado: 3 }).ingresos[1]).toEqual(["Horas extraordinarias", formatCurrency(1812.5)]);
+    // Sin el sueldo del empleado no hay con qué comprobarlo.
+    expect(con(horas, conExtra, { ...ctx.empleado }).ingresos[1][0]).toBe("Horas extraordinarias");
+  });
+
+  it("sin las horas por recargo, como antes", () => {
+    expect(construirBoleta(conExtra, { ...ctx, empleado }).ingresos[1]).toEqual(["Horas extraordinarias", formatCurrency(1812.5)]);
   });
 });
 

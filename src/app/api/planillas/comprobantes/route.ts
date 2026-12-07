@@ -19,6 +19,7 @@ import { filtroPorEmpleado } from "@/lib/auth/alcance";
 import { audit, getClientInfo } from "@/lib/audit";
 import { construirBoleta, EMPLEADO_BOLETA, EMPRESA_BOLETA, sucursalDeBoleta, UBICACION_BOLETA } from "@/lib/payroll/boleta";
 import { claveDeLinea, cobradasSinDetalle } from "@/lib/payroll/deducciones-de-linea-bd";
+import { horasExtraDeLineas } from "@/lib/payroll/horas-extra-comprobante-bd";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import { pdfComprobantes } from "@/lib/payroll/comprobante-pdf";
 import { logosDeSucursales } from "@/lib/organizacion/logo-bd";
@@ -117,10 +118,17 @@ export async function GET(req: NextRequest) {
 
   const jerarquia = await jerarquiaNominaHabilitada(prisma);
   // Cada deducción con su nombre, en el orden de las columnas de la planilla.
-  const [ordenDeducciones, cobradas] = await Promise.all([nombresEnOrden(prisma), cobradasSinDetalle(prisma, ordenados)]);
+  // Y las horas extra por recargo (25, 50, 75 y 100 %), con sus horas.
+  const [ordenDeducciones, cobradas, horasExtra] = await Promise.all([nombresEnOrden(prisma), cobradasSinDetalle(prisma, ordenados), horasExtraDeLineas(prisma, ordenados)]);
   const lista = ordenados.map((d) => {
     const ubicacion = { sucursal: d.sucursal, division: d.division, departamento: d.departamento, puesto: d.puesto };
-    return { d, ubicacion, datos: construirBoleta(d, { empresa: d.planilla.empresa, empleado: d.empleado, planilla: d.planilla, ubicacion, jerarquia, ordenDeducciones, cobradas: cobradas.get(claveDeLinea(d)) }) };
+    return {
+      d, ubicacion,
+      datos: construirBoleta(d, {
+        empresa: d.planilla.empresa, empleado: d.empleado, planilla: d.planilla, ubicacion, jerarquia, ordenDeducciones,
+        cobradas: cobradas.get(claveDeLinea(d)), horasExtra: horasExtra.get(claveDeLinea(d)),
+      }),
+    };
   });
   const sucursales = [...new Set(lista.map((x) => sucursalDeBoleta(x.ubicacion, x.d.empleado)?.id).filter((x): x is string => !!x))];
   const logos = await logosDeSucursales(prisma, sucursales);

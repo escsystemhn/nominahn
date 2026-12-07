@@ -10,6 +10,7 @@ import { correoDeComprobantes } from "@/lib/email/destinatario";
 import { audit, getClientInfo } from "@/lib/audit";
 import { construirBoleta, EMPLEADO_BOLETA, EMPRESA_BOLETA, sucursalDeBoleta, UBICACION_BOLETA } from "@/lib/payroll/boleta";
 import { claveDeLinea, cobradasSinDetalle } from "@/lib/payroll/deducciones-de-linea-bd";
+import { horasExtraDeLineas } from "@/lib/payroll/horas-extra-comprobante-bd";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import { adjuntoDelLogo, CID_LOGO, comprobanteHtml } from "@/lib/payroll/comprobante-html";
 import { tituloDelComprobante } from "@/lib/payroll/comprobante";
@@ -95,7 +96,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const jerarquia = await jerarquiaNominaHabilitada(prisma);
   const logos = await logosDeSucursales(prisma, planilla.detalles.flatMap((d) => sucursalDeBoleta(ubicacionDe(d), d.empleado)?.id ?? []));
   // Cada deducción con su nombre, en el orden de las columnas de la planilla.
-  const [ordenDeducciones, cobradas] = await Promise.all([nombresEnOrden(prisma), cobradasSinDetalle(prisma, planilla.detalles)]);
+  // Y las horas extra por recargo (25, 50, 75 y 100 %), con sus horas.
+  const [ordenDeducciones, cobradas, horasExtra] = await Promise.all([
+    nombresEnOrden(prisma),
+    cobradasSinDetalle(prisma, planilla.detalles),
+    horasExtraDeLineas(prisma, planilla.detalles.map((d) => ({ ...d, planilla }))),
+  ]);
 
   let enviados = 0;
   let errores = 0;
@@ -111,7 +117,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     try {
       const ubicacion = ubicacionDe(detalle);
-      const datos = construirBoleta(detalle, { empresa: planilla.empresa, empleado: detalle.empleado, planilla, ubicacion, jerarquia, ordenDeducciones, cobradas: cobradas.get(claveDeLinea(detalle)) });
+      const datos = construirBoleta(detalle, {
+        empresa: planilla.empresa, empleado: detalle.empleado, planilla, ubicacion, jerarquia, ordenDeducciones,
+        cobradas: cobradas.get(claveDeLinea(detalle)), horasExtra: horasExtra.get(claveDeLinea(detalle)),
+      });
       const sucursalId = sucursalDeBoleta(ubicacion, detalle.empleado)?.id;
       const logo = sucursalId ? logos.get(sucursalId) : undefined;
 

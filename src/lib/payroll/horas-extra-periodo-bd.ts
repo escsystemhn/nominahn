@@ -58,7 +58,7 @@ export interface HorasDelPeriodoBd {
   marcajes: Map<string, HorasPorRecargo>;
 }
 
-export async function cargarHorasDelPeriodo(db: Db, empleadoIds: readonly string[], periodo: { desde: string; hasta: string }): Promise<HorasDelPeriodoBd> {
+export async function cargarHorasDelPeriodo(db: Db, empleadoIds: readonly string[], periodo: { desde: string | Date; hasta: string | Date }): Promise<HorasDelPeriodoBd> {
   const [fijadas, marcajes] = await Promise.all([
     cargarHorasFijadas(db, empleadoIds, periodo.desde, periodo.hasta),
     cargarHorasDeMarcajes(db, empleadoIds, periodo.desde, periodo.hasta),

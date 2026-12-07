@@ -10,9 +10,11 @@
  * más difícil de leer que una con las tres que aplican.
  */
 
-import { money, aNumero, type MoneyInput } from "./money";
+import { money, aNumero, sumar, type Money, type MoneyInput } from "./money";
 import type { DatosBoleta } from "./comprobante";
 import { columnasDeDeducciones, deduccionesPorNombre } from "./deducciones-de-linea";
+import { calcularMontoHorasExtra, importesHorasExtra, type HorasExtraPorJornada } from "./calculos-hn";
+import { RECARGOS, textoHoras } from "./horas-extra-periodo";
 import { montoALetras } from "@/lib/documentos/numero-letras";
 import { formatCurrency, formatDate, formatDateTime, nombreCompleto } from "@/lib/utils";
 import { describirComisiones } from "./planilla-comisiones";
@@ -105,6 +107,17 @@ export interface ContextoBoleta {
   ordenDeducciones?: readonly string[];
   /** Para una línea que no guardó su detalle por tipo: lo cobrado (`cobradasSinDetalle`). */
   cobradas?: ReadonlyArray<{ nombre: string; monto: MoneyInput }>;
+  /**
+   * Las horas extra de la línea por recargo, como las toma el cálculo (lo fijado en el
+   * formato y, en cada recargo sin fijar, los marcajes), con la jornada diurna de los
+   * parámetros (`horasExtraDeLineas`). Sin ellas, una sola línea con el total.
+   */
+  horasExtra?: HorasExtraBoleta | null;
+}
+
+export interface HorasExtraBoleta {
+  horas: HorasExtraPorJornada;
+  jornadaHoras: number;
 }
 
 /** Lo que la boleta consulta de la sucursal. */
@@ -246,20 +259,51 @@ function deduccionesDelEmpleado(detalle: DetalleBoleta, ctx: ContextoBoleta): Ar
   return columnasDeDeducciones([porTipo], ctx.ordenDeducciones ?? []).flatMap((nombre) => linea(nombre, porTipo.get(nombre)!));
 }
 
+/**
+ * Las horas extra por recargo, cada una con sus horas y su importe (pedido de Edbin,
+ * 2026-12-07): «Horas extra 25 % (13 h)». Sólo si las horas de hoy reproducen al centavo
+ * lo pagado —las mismas horas en total y el mismo importe con el sueldo de aquel período—:
+ * si después se corrigió un marcaje o se volvió a importar el formato de ese período, el
+ * comprobante no inventa un reparto y queda una sola línea con el total (`null`).
+ *
+ * El motor redondea la SUMA, no cada recargo; para que las líneas sumen exactamente lo
+ * pagado, cada una lleva su valor exacto truncado al centavo y los centavos que faltan van a
+ * las de mayor fracción (método del resto mayor). Así una línea exacta nunca se mueve.
+ */
+export function horasExtraPorRecargo(detalle: Pick<DetalleBoleta, "montoHorasExtra" | "horasExtra">, ctx: Pick<ContextoBoleta, "empleado" | "planilla" | "horasExtra">): Array<[string, string]> | null {
+  const pagado = money(detalle.montoHorasExtra);
+  const h = ctx.horasExtra;
+  if (!h || !pagado.greaterThan(0)) return null;
+  const sueldo = sueldoMensualAlPeriodo(ctx.empleado, ctx.planilla.fechaFin);
+  if (!sueldo) return null;
+  const tramos = RECARGOS.map((r) => ({ r, horas: h.horas[r.clave] ?? 0 })).filter((t) => t.horas > 0);
+  const centesimas = (v: MoneyInput) => Math.round(Number(v) * 100);
+  if (!tramos.length || centesimas(tramos.reduce((s, t) => s + t.horas, 0)) !== centesimas(detalle.horasExtra)) return null;
+  if (!calcularMontoHorasExtra(sueldo, h.horas, h.jornadaHoras).equals(pagado)) return null;
+
+  const exactos = importesHorasExtra(sueldo, h.horas, h.jornadaHoras);
+  const enCentavos = tramos.map((t) => exactos[t.r.clave].times(100));
+  const centavos: Money[] = enCentavos.map((c) => c.floor());
+  const faltan = pagado.times(100).minus(sumar(...centavos)).toNumber();
+  if (!Number.isInteger(faltan) || faltan < 0 || faltan > tramos.length) return null;
+  const porFraccion = tramos.map((_, i) => i).sort((a, b) => enCentavos[b].minus(centavos[b]).comparedTo(enCentavos[a].minus(centavos[a])) || a - b);
+  for (const i of porFraccion.slice(0, faltan)) centavos[i] = centavos[i].plus(1);
+  return tramos.map((t, i) => [`Horas extra ${t.r.porcentaje} % (${textoHoras(t.horas)})`, formatCurrency(aNumero(centavos[i].div(100)))]);
+}
+
 export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): DatosBoleta {
-  // El IHSS se guarda como total EM+IVM; en la boleta se muestra desglosado
-  // porque son dos regímenes distintos y el trabajador los ve así en su cuenta.
-  //
-  // Con monto fijo NO: su reparto EM/IVM es proporcional y sirve a los reportes
-  // al IHSS, pero en la boleta dos cifras que no salen de ningún porcentaje sólo
-  // invitan a reclamar. Una línea que dice lo que es resulta más honesta.
-  const emEmpleado = money(detalle.ihssEmpleado).minus(money(detalle.ivmEmpleado));
-  const lineasIHSS = detalle.ihssFijo
-    ? linea("IHSS — monto fijo", detalle.ihssEmpleado)
-    : [
-        ...linea("IHSS — Enfermedad y Maternidad", emEmpleado),
-        ...linea("IHSS — Invalidez, Vejez y Muerte", detalle.ivmEmpleado),
-      ];
+  // El IHSS en una sola línea con el total del trabajador, Enfermedad y Maternidad más
+  // Invalidez, Vejez y Muerte (pedido de Edbin, 2026-12-07). Antes iba en dos líneas, y
+  // con monto fijo como «IHSS — monto fijo». El desglose sigue en los reportes al IHSS.
+  const lineasIHSS = linea("IHSS", detalle.ihssEmpleado);
+
+  // Los días que no trabajó no van como deducción: el salario ya viene rebajado y los días
+  // trabajados dicen cuántos fueron («si faltó 1 día, que diga 14»; pedido de Edbin,
+  // 2026-12-07). Por eso el total devengado y el de deducciones bajan lo mismo y el neto
+  // no cambia. En la planilla las ausencias siguen en su columna.
+  const salarioPeriodo = money(detalle.salarioBase);
+  const ausencias = money(detalle.ausencias);
+  const rebajado = ausencias.greaterThan(salarioPeriodo) ? salarioPeriodo : ausencias.greaterThan(0) ? ausencias : money(0);
 
   const sucursal = sucursalDeBoleta(ctx.ubicacion, ctx.empleado);
   const departamento = ctx.ubicacion?.departamento ?? ctx.empleado.departamento;
@@ -295,8 +339,8 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
     salarioMensual: deComisiones ? null : ((s) => (s ? formatCurrency(s) : null))(sueldoMensualAlPeriodo(ctx.empleado, ctx.planilla.fechaFin)),
 
     ingresos: [
-      ...linea("Salario base", detalle.salarioBase),
-      ...linea("Horas extraordinarias", detalle.montoHorasExtra),
+      ...linea("Salario base", salarioPeriodo.minus(rebajado)),
+      ...(horasExtraPorRecargo(detalle, ctx) ?? linea("Horas extraordinarias", detalle.montoHorasExtra)),
       ...linea("Bonificaciones", detalle.bonificaciones),
       ...linea("Otros ingresos", detalle.otrosIngresos),
       ...linea("Comisiones", detalle.comisiones ?? 0),
@@ -304,20 +348,22 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
 
     // Como las columnas de la planilla (pedido de Edbin, 2026-11-24): las de ley, luego cada
     // deducción del empleado con su nombre («Cooperativa Audi», «Préstamo RAP», «AFP
-    // Atlántida») en el orden de la empresa, y al final ausencias e incapacidad. Antes se
-    // agrupaban en «Cooperativa», «Préstamos», «Adelantos» y «Otras deducciones».
+    // Atlántida») en el orden de la empresa, y al final la incapacidad. Antes se agrupaban
+    // en «Cooperativa», «Préstamos», «Adelantos» y «Otras deducciones».
     deducciones: [
       ...lineasIHSS,
       ...linea("RAP", detalle.rapEmpleado),
       ...linea("ISR retenido", detalle.isr),
       ...linea("Impuesto vecinal", detalle.impuestoVecinal),
       ...deduccionesDelEmpleado(detalle, ctx),
-      ...linea("Ausencias", detalle.ausencias),
+      // Sólo lo que pasara del salario del período (el cálculo no lo permite): lo demás ya
+      // está rebajado del salario.
+      ...linea("Ausencias", ausencias.minus(rebajado)),
       ...linea(detalle.diasIncapacidadIhss ? `Incapacidad IHSS (${detalle.diasIncapacidadIhss} ${detalle.diasIncapacidadIhss === 1 ? "día" : "días"})` : "Incapacidad IHSS", detalle.incapacidad ?? 0),
     ],
 
-    totalBruto: formatCurrency(aNumero(detalle.totalBruto)),
-    totalDeducciones: formatCurrency(aNumero(detalle.totalDeducciones)),
+    totalBruto: formatCurrency(aNumero(money(detalle.totalBruto).minus(rebajado))),
+    totalDeducciones: formatCurrency(aNumero(money(detalle.totalDeducciones).minus(rebajado))),
     salarioNeto: formatCurrency(aNumero(detalle.salarioNeto)),
     // Un neto negativo se imprime en cifras, pero no tiene forma de leerse en letras.
     netoEnLetras: neto.isNegative() ? null : montoALetras(aNumero(detalle.salarioNeto)),

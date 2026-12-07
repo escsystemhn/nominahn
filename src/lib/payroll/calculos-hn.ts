@@ -560,6 +560,19 @@ export function calcularMontoHorasExtra(
   horas: HorasExtraPorJornada | number,
   jornadaHoras: number = JORNADA_HORAS
 ): Money {
+  const t = importesHorasExtra(salarioMensual, horas, jornadaHoras);
+  return redondear(sumar(t.diurnas, t.mixtas, t.nocturnas, t.feriado));
+}
+
+/**
+ * Lo de cada recargo SIN redondear; `calcularMontoHorasExtra` redondea la suma. El
+ * comprobante lo usa para repartir el total pagado entre los recargos al centavo.
+ */
+export function importesHorasExtra(
+  salarioMensual: MoneyInput,
+  horas: HorasExtraPorJornada | number,
+  jornadaHoras: number = JORNADA_HORAS
+): Record<keyof HorasExtraPorJornada, Money> {
   const h = normalizarHorasExtra(horas);
   const horaDiurna = salarioHora(salarioMensual, jornadaHoras);
   const horaNocturna = salarioHora(salarioMensual, HORAS_JORNADA_NOCTURNA);
@@ -567,14 +580,12 @@ export function calcularMontoHorasExtra(
   const tramo = (hora: Money, cantidad: number | undefined, recargo: number): Money =>
     cantidad && cantidad > 0 ? hora.times(cantidad).times(1 + recargo) : CERO;
 
-  return redondear(
-    sumar(
-      tramo(horaDiurna, h.diurnas, RECARGO_EXTRA.DIURNA),
-      tramo(horaDiurna, h.mixtas, RECARGO_EXTRA.MIXTA),
-      tramo(horaNocturna, h.nocturnas, RECARGO_EXTRA.NOCTURNA),
-      tramo(horaDiurna, h.feriado, RECARGO_FERIADO)
-    )
-  );
+  return {
+    diurnas: tramo(horaDiurna, h.diurnas, RECARGO_EXTRA.DIURNA),
+    mixtas: tramo(horaDiurna, h.mixtas, RECARGO_EXTRA.MIXTA),
+    nocturnas: tramo(horaNocturna, h.nocturnas, RECARGO_EXTRA.NOCTURNA),
+    feriado: tramo(horaDiurna, h.feriado, RECARGO_FERIADO),
+  };
 }
 
 /** Total de horas extraordinarias, sin distinguir jornada (para la boleta). */
