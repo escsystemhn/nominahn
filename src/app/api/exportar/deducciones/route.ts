@@ -103,7 +103,7 @@ async function responderMatriz(
     cargarDiasFijados(prisma, ids, periodo.desde, periodo.hasta),
   ]);
   const porId = new Map(empleados.map((e) => [e.id, e]));
-  const { columnas, filas } = armarMatriz(
+  const { columnas, filas, exportado } = armarMatriz(
     empleados.map((e) => ({ id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), departamento: e.departamento.nombre })),
     tipos,
     estadosDelPeriodo(deducciones, periodo),
@@ -133,7 +133,7 @@ async function responderMatriz(
 
   const archivo = filas.length ? nombreArchivoPeriodo(periodo) : `plantilla_${nombreArchivoPeriodo(periodo)}`;
   if (salida.excel) {
-    const xlsx = await plantillaXlsx(columnas, filas, { notas: notasMatriz(periodo, baseRap, tipos.some((t) => t.codigo === CODIGO_ISR_FIJO), tipos.some((t) => t.codigo === CODIGO_RAP_FIJO), true), fijarColumnas: 2 });
+    const xlsx = await plantillaXlsx(columnas, filas, { notas: notasMatriz(periodo, baseRap, tipos.some((t) => t.codigo === CODIGO_ISR_FIJO), tipos.some((t) => t.codigo === CODIGO_RAP_FIJO), true), fijarColumnas: 2, exportado });
     return new NextResponse(new Uint8Array(xlsx), { headers: cabecerasXlsx(`${archivo}.xlsx`) });
   }
   return new NextResponse(generarCsv(etiquetas(columnas), filas, salida.delimitador), { headers: cabecerasDescarga(`${archivo}.csv`) });

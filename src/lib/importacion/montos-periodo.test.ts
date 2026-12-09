@@ -148,7 +148,7 @@ describe("validar el archivo de montos del período", () => {
     expect(r.sinCambio).toBe(3); // las tres celdas con monto; las vacías no se tocan
   });
 
-  it("una celda vacía no cambia nada, y una fila vacía no se toca aunque sea de un inactivo o de un código que no existe", () => {
+  it("en un archivo que no dice lo que traía (CSV), una celda vacía no cambia nada, y una fila vacía no se toca aunque sea de un inactivo o de un código que no existe", () => {
     const r = validarMontos([
       CAB,
       "010001,A,Adm,,,1000.00", // la cooperativa de cada planilla queda como está
@@ -156,7 +156,10 @@ describe("validar el archivo de montos del período", () => {
       "010999,X,Adm,,,", // inactivo, sin montos: no es error
       "099999,Z,Adm,,,", // no existe, sin montos: no es error
     ].join("\n"), contexto(), todos);
-    expect(r.incidencias).toEqual([]);
+    // Pero avisa de lo que queda (2026-12-09): quien borró un monto creía quitarlo.
+    expect(r.incidencias.map((i) => `${i.severidad}|${i.mensaje}`)).toEqual([
+      expect.stringMatching(/^AVISO\|2 celdas vacías tienen monto en el sistema y no se cambian \(010001, Cooperativa AUDI: L\s?500\.00; 010122, Cooperativa AUDI: L\s?5,274\.39\)\..*escriba 0/),
+    ]);
     expect(r.operaciones).toEqual([]);
     expect(r.sinMontos).toBe(3);
     expect(r.sinCambio).toBe(1);

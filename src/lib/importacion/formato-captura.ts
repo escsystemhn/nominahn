@@ -29,7 +29,7 @@ import ExcelJS from "exceljs";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
 import { etiquetaPeriodo, frasePeriodo, periodoQueContiene, rangoPeriodo, ETIQUETA_TIPO_PLANILLA, nombreArchivoPeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
-import { HOJA_PERIODOS } from "./xlsx";
+import { HOJA_PERIODOS, escribirExportado, type CeldaExportada } from "./xlsx";
 import type { Money } from "@/lib/payroll/money";
 import { NOTA_RAP_MANUAL, notasDias, type TipoColumna } from "./montos-periodo";
 import { HORAS_MAXIMAS_PERIODO, RECARGOS, type ClaveRecargo } from "@/lib/payroll/horas-extra-periodo";
@@ -226,8 +226,8 @@ function nuevoLibro(): ExcelJS.Workbook {
 }
 
 const indicacion = (conHoras: boolean, conDias: boolean) => conHoras || conDias
-  ? `Escriba sólo cantidades: ${[conDias && "los días trabajados en días", conHoras && "las horas extra en horas"].filter(Boolean).join(", ")} y las deducciones en Lempiras. El código del empleado es la referencia. Celda vacía: no cambia nada; 0: nada en este período.`
-  : "Escriba sólo los montos. El código del empleado es la referencia. Celda vacía: no cambia nada; 0: no se cobra en este período.";
+  ? `Escriba sólo cantidades: ${[conDias && "los días trabajados en días", conHoras && "las horas extra en horas"].filter(Boolean).join(", ")} y las deducciones en Lempiras. El código del empleado es la referencia. Para quitar algo, bórrelo o escriba 0; una celda que ya venía vacía no cambia nada.`
+  : "Escriba sólo los montos. El código del empleado es la referencia. Para quitar un monto, bórrelo o escriba 0; una celda que ya venía vacía no cambia nada.";
 
 /** «Días trabajados, horas extra y deducciones». */
 const queLleva = (conHoras: boolean, conDias: boolean) =>
@@ -242,6 +242,7 @@ function agregarInstrucciones(libro: ExcelJS.Workbook, notas: readonly string[])
 
 export async function construirFormato(d: DatosFormato): Promise<Uint8Array> {
   const libro = nuevoLibro();
+  const exportado: CeldaExportada[] = [];
   await escribirHoja(libro, {
     nombre: "Deducciones",
     titulos: [
@@ -257,8 +258,10 @@ export async function construirFormato(d: DatosFormato): Promise<Uint8Array> {
     horas: d.horas ?? null,
     dias: d.dias ?? null,
     diasTope: diasDelTipo(d.periodo.tipo),
+    exportado,
   });
   agregarInstrucciones(libro, notasFormato(d));
+  escribirExportado(libro, exportado);
   return new Uint8Array(await libro.xlsx.writeBuffer());
 }
 
@@ -302,6 +305,7 @@ export interface DatosFormatoGrupo {
 
 export async function construirFormatoGrupo(d: DatosFormatoGrupo): Promise<Uint8Array> {
   const libro = nuevoLibro();
+  const exportado: CeldaExportada[] = [];
   for (const h of d.hojas) {
     await escribirHoja(libro, {
       nombre: ETIQUETA_TIPO_PLANILLA[h.periodo.tipo],
@@ -318,9 +322,11 @@ export async function construirFormatoGrupo(d: DatosFormatoGrupo): Promise<Uint8
       horas: d.conHoras ? (h.horas ?? (() => null)) : null,
       dias: d.conDias ? (h.dias ?? (() => null)) : null,
       diasTope: diasDelTipo(h.periodo.tipo),
+      exportado,
     });
   }
   agregarInstrucciones(libro, notasFormatoGrupo(d));
+  escribirExportado(libro, exportado);
   // Qué período es cada hoja: oculta del todo (Excel no la deja mostrar), la lee el importador.
   const control = libro.addWorksheet(HOJA_PERIODOS, { state: "veryHidden" });
   control.addRow(["hoja", "tipo", "desde", "hasta"]);
@@ -343,6 +349,8 @@ interface HojaAEscribir {
   dias: DatosFormato["dias"] | null;
   /** Lo más que se puede escribir en días: 30, 15 o 7. */
   diasTope: number;
+  /** Aquí se anota lo que trae cada celda con algo: va a la hoja oculta `HOJA_EXPORTADO`. */
+  exportado: CeldaExportada[];
 }
 
 /** Los días, en otro tono que las horas extra y que los Lempiras. */
@@ -484,6 +492,7 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
         if (conDias) {
           const celda = fila.getCell(DIAS);
           celda.value = h.dias?.(e.id) ?? null;
+          if (typeof celda.value === "number") h.exportado.push({ hoja: h.nombre, codigo: e.codigo, columna: CODIGO_DIAS, valor: celda.value });
           celda.numFmt = HORAS;
           celda.border = BORDES;
           celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: CELDA_DIAS } };
@@ -491,13 +500,14 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           celda.dataValidation = {
             type: "decimal", operator: "between", allowBlank: true, formulae: [0, h.diasTope],
             showErrorMessage: true, errorStyle: "stop", errorTitle: "Días no válidos",
-            error: `Escriba los días trabajados en el período, de 0 a ${h.diasTope} (medio día: 0.5). Vacía, no cambia nada.`,
+            error: `Escriba los días trabajados en el período, de 0 a ${h.diasTope} (medio día: 0.5). Si los borra, vuelven a ser los días con derecho a salario.`,
           };
         }
         recargos.forEach((rc, k) => {
           const celda = fila.getCell(HE + k);
           const horas = h.horas?.(e.id, rc.clave) ?? null;
           celda.value = horas ? horas : null;
+          if (horas) h.exportado.push({ hoja: h.nombre, codigo: e.codigo, columna: rc.codigo, valor: horas });
           celda.numFmt = HORAS;
           celda.border = BORDES;
           celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: CELDA_HORAS } };
@@ -505,13 +515,14 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           celda.dataValidation = {
             type: "decimal", operator: "between", allowBlank: true, formulae: [0, HORAS_MAXIMAS_PERIODO],
             showErrorMessage: true, errorStyle: "stop", errorTitle: "Horas no válidas",
-            error: `Escriba las horas extra al ${rc.porcentaje} % del período, en horas (no en Lempiras). Vacía, no cambia nada; 0, no se pagan en este período.`,
+            error: `Escriba las horas extra al ${rc.porcentaje} % del período, en horas (no en Lempiras). Borradas o 0: no se pagan en este período.`,
           };
         });
         h.columnas.forEach((t, i) => {
           const celda = fila.getCell(DED + i);
           const m = h.monto(e.id, t.id);
           celda.value = m && !m.isZero() ? Number(m.toFixed(2)) : null;
+          if (typeof celda.value === "number") h.exportado.push({ hoja: h.nombre, codigo: e.codigo, columna: t.codigo, valor: celda.value });
           celda.numFmt = MONTO;
           celda.border = BORDES;
           // Sólo los montos se pueden escribir con la hoja protegida.
@@ -519,7 +530,7 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           celda.dataValidation = {
             type: "decimal", operator: "between", allowBlank: true, formulae: [0, MONTO_MAXIMO],
             showErrorMessage: true, errorStyle: "stop", errorTitle: "Monto no válido",
-            error: "Escriba un monto en Lempiras, de 0 en adelante. Vacía, no cambia nada; 0, no se cobra en este período.",
+            error: "Escriba un monto en Lempiras, de 0 en adelante. Borrado o 0: no se cobra en este período.",
           };
         });
         r++;
@@ -599,15 +610,16 @@ function notasComunes(columnas: readonly TipoColumna[], conHoras: boolean, porGr
   const deHoras = conHoras
     ? [
         "Las cuatro columnas «Horas extra» van antes de las deducciones y se escriben en HORAS, no en Lempiras: al 25 % (diurnas), 50 % (de noche en una jornada diurna o mixta), 75 % (prolongación de la jornada nocturna) y 100 % (en feriado o día de descanso). La planilla las paga con el salario por hora de cada quien.",
-        "Vienen con las horas que ya hay en el período. Lo que escriba reemplaza, recargo por recargo y sólo en este período, a las horas que suman los marcajes del reloj o la carga manual. Vacía: no cambia nada; 0: no se pagan horas de ese recargo en este período.",
+        "Vienen con las horas que ya hay en el período. Lo que escriba reemplaza, recargo por recargo y sólo en este período, a las horas que suman los marcajes del reloj o la carga manual. Si borra las horas de un recargo, o escribe 0, no se pagan horas de ese recargo en este período; una celda que ya venía vacía no cambia nada.",
       ]
     : [];
   return [
     `El código del empleado es la referencia: es lo único que se lee para saber de quién es la fila. Por eso ${porGrupo ? "las hojas están protegidas" : "la hoja está protegida"} y sólo se pueden escribir los montos. Si necesita quitar la protección: Revisar → Desproteger hoja (no tiene contraseña).`,
-    "Celda vacía: no cambia nada. 0 (se ve como «-»): no se cobra ese descuento en este período, aunque sea de cada planilla. Otro monto: reemplaza sólo en este período lo de cada planilla.",
+    "Para quitar un monto, bórrelo o escriba 0 (se ve como «-»): no se cobra ese descuento en este período, aunque sea de cada planilla. Una celda que ya venía vacía no cambia nada. Otro monto: reemplaza sólo en este período lo de cada planilla.",
+    "El archivo recuerda lo que traía cada celda al descargarse: así sabe qué borró usted. Por eso súbalo como .xlsx; si lo guarda como CSV o copia los datos a otro libro, una celda vacía ya no quita nada y hay que escribir 0.",
     "Las cuotas de préstamos y los descuentos a plazo ya vienen sumados en la celda y siguen su curso: el monto no puede ser menor que ellos.",
     ...deHoras,
-    ...(dias ? notasDias(dias) : []),
+    ...(dias ? [...notasDias(dias), "Si borra los días trabajados de alguien, vuelven a ser sus días con derecho a salario."] : []),
     porGrupo
       ? "Las filas con el nombre de la sucursal, las «Depto.» y las «Total» no se importan. Los totales se calculan solos."
       : "Las filas «Depto.» y «Total» no se importan. Los totales se calculan solos.",

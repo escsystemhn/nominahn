@@ -77,15 +77,16 @@ export async function POST(req: NextRequest) {
   // Un archivo de siempre: una parte, del período elegido. El libro por grupo: una por hoja, cada una del suyo.
   const porGrupo = !!lectura.hojas;
   const aValidar = lectura.hojas
-    ? lectura.hojas.map((h) => ({ hoja: h.nombre, periodo: h.periodo, texto: h.texto }))
-    : [{ hoja: null, periodo, texto: lectura.texto }];
+    ? lectura.hojas.map((h) => ({ hoja: h.nombre, periodo: h.periodo, texto: h.texto, exportado: h.exportado }))
+    : [{ hoja: null, periodo, texto: lectura.texto, exportado: lectura.exportado }];
   const alcanza = (e: Parameters<typeof alcanzaEmpleado>[1]) => alcanzaEmpleado(g.usuario, e);
   const partes: Parte[] = [];
   let tiposExistentes: InformeValidacion["tiposExistentes"] = [];
   for (const p of aValidar) {
     const ctx = await cargarContexto(prisma, p.periodo);
     tiposExistentes = ctx.tipos.map((t) => ({ codigo: t.codigo, etiqueta: etiquetaTipo(t) }));
-    partes.push({ ...p, r: validarMontos(p.texto, ctx, alcanza) });
+    // Lo que traía cada celda al descargarse: así se sabe qué borró la persona.
+    partes.push({ ...p, r: validarMontos(p.texto, { ...ctx, exportado: p.exportado }, alcanza) });
   }
   const codigos = await prisma.tipoDeduccionConfig.findMany({ select: { codigo: true } });
 
@@ -94,7 +95,7 @@ export async function POST(req: NextRequest) {
   const incidencias = partes.flatMap(({ hoja, r }) => r.incidencias.map((i) => deHoja(i, hoja)));
   const filasVistas = partes.flatMap(({ hoja, r }) => r.previsualizacion.map((f) => deHoja(f, hoja)));
   const operaciones = partes.flatMap(({ periodo: p, r }) => r.operaciones.map((o) => ({ ...o, ...p })));
-  const suma = (k: "nuevos" | "cambian" | "seQuitan" | "sinCambio" | "sinMontos" | "totalFilas") => partes.reduce((n, { r }) => n + r[k], 0);
+  const suma = (k: "nuevos" | "cambian" | "seQuitan" | "sinCambio" | "sinMontos" | "vaciasConMonto" | "totalFilas") => partes.reduce((n, { r }) => n + r[k], 0);
   const desconocidas = [...new Set(partes.flatMap(({ r }) => r.columnasDesconocidas))];
   const columnasLeidas = [...new Map(partes.flatMap(({ r }) => r.columnasLeidas).map((c) => [c.cabecera, c])).values()];
   // Totales de control, por hoja en el libro por grupo: cada hoja es otra planilla.
@@ -126,6 +127,7 @@ export async function POST(req: NextRequest) {
   const seQuitan = suma("seQuitan");
   const sinCambio = suma("sinCambio");
   const sinMontos = suma("sinMontos");
+  const vaciasConMonto = suma("vaciasConMonto");
   const totalErrores = incidencias.filter((i) => i.severidad === "ERROR").length;
   const aplicable = totalErrores === 0 && operaciones.length > 0;
   const lote = await crearLote(prisma, {
@@ -170,7 +172,9 @@ export async function POST(req: NextRequest) {
         ? porGrupo
           ? "Las deducciones de cada planilla no cambian: en cada período, el monto nuevo las reemplaza."
           : `Se aplicarán sólo ${frasePeriodo(periodo, "a")}. Las deducciones de cada planilla no cambian: en este período, el monto nuevo las reemplaza.`
-        : totalErrores === 0 ? "El archivo coincide con lo que ya hay en el período: no hay nada que cambiar." : "",
+        : totalErrores > 0 ? ""
+        : vaciasConMonto ? "No hay nada que cambiar: en este archivo una celda vacía no quita el monto que ya tiene el sistema (vea la advertencia de abajo)."
+        : "El archivo coincide con lo que ya hay en el período: no hay nada que cambiar.",
       sinMontos ? `${sinMontos} ${sinMontos === 1 ? "fila sin montos no se toca" : "filas sin montos no se tocan"}.` : "",
       dondeCabecera,
     ].filter(Boolean).join(" ") || undefined,

@@ -41,6 +41,7 @@ import { cargarDiasFijados, cargarHorasDelPeriodo, type HorasDelPeriodoBd } from
 import { MAX_ORDINARIA_MAS_EXTRA_H } from "@/lib/horarios/ley";
 import { mapearColumnas, normalizarCabecera, parsearCsv, type ColumnaEsperada, type CsvParseado } from "./csv";
 import * as v from "./valores";
+import { claveExportada, type CeldasExportadas } from "./celdas-exportadas";
 import type { ColumnaCsv, ColumnaLeida, FilaPrevisualizada, Incidencia, TipoSugerido, TotalColumna } from "./tipos";
 
 /** Tope por celda: ataja el tecleo que multiplica por mil. */
@@ -481,6 +482,12 @@ export interface ContextoMontos {
   horas?: HorasDelPeriodoBd | null;
   /** Días trabajados de hoy, para la columna de días. Sin esto, se toman los del período completo. */
   dias?: DiasDelPeriodo | null;
+  /**
+   * Lo que traía cada celda al descargarse (la hoja oculta del formato y de la lista por
+   * empleado): una celda que venía con algo y llega vacía se borró, y se quita. Sin esto
+   * (CSV, archivo hecho a mano o descargado antes), una celda vacía no cambia nada.
+   */
+  exportado?: CeldasExportadas | null;
 }
 
 /** Una base del RAP que cambia: lo que se escribe al confirmar. */
@@ -528,6 +535,8 @@ export interface ResultadoMontos {
   sinCambio: number;
   /** Filas sin ningún monto: no se tocan (el archivo trae a todos los empleados). */
   sinMontos: number;
+  /** Celdas vacías con monto en el sistema que no se tocan (archivo que no dice qué traía). */
+  vaciasConMonto: number;
   /** Lo que suma cada columna de deducción, para cuadrarlo contra la hoja original. */
   totalesColumnas: TotalColumna[];
 }
@@ -690,7 +699,7 @@ const esFilaDeTotal = (celdas: readonly string[]) => celdas.some((c) => /total/i
 export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: ComprobadorAlcance): ResultadoMontos {
   const r: ResultadoMontos = {
     operaciones: [], incidencias: [], previsualizacion: [], columnasDesconocidas: [], columnasLeidas: [], hoja: null, filasTotales: 0,
-    totalFilas: 0, nuevos: 0, cambian: 0, seQuitan: 0, sinCambio: 0, sinMontos: 0, totalesColumnas: [],
+    totalFilas: 0, nuevos: 0, cambian: 0, seQuitan: 0, sinCambio: 0, sinMontos: 0, vaciasConMonto: 0, totalesColumnas: [],
   };
   const csv = parsearCsv(texto);
   if (csv.cabeceras.length === 0) {
@@ -745,6 +754,20 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
 
   const vistas = new Map<string, number>();
   let totalesSinRotulo = 0;
+  const exportado = ctx.exportado ?? null;
+  /** Archivo sin la hoja oculta: celdas vacías que en el sistema tienen monto (no se tocan, pero se avisa). */
+  const vaciasConMonto = { cuantas: 0, ejemplos: [] as string[] };
+  const revisarVacias = (emp: EmpleadoMatriz, celdas: readonly string[]) => {
+    if (exportado) return;
+    for (const t of columnasTipo) {
+      if (!v.vacia(celdaMonto(celdas[indices[claveTipo(t.id)]]))) continue;
+      const e = ctx.estados.get(`${emp.id}|${t.id}`);
+      const hoy = e ? totalDeCelda(e) : CERO;
+      if (hoy.isZero()) continue;
+      vaciasConMonto.cuantas++;
+      if (vaciasConMonto.ejemplos.length < 3) vaciasConMonto.ejemplos.push(`${emp.codigo}, ${nombreTipo(t)}: ${lempiras(hoy)}`);
+    }
+  };
   const avisadas = new Set<string>();
   // Totales de control: lo que dice cada columna en las filas de empleados, y las filas de totales del archivo.
   const sumas = new Map(columnasTipo.map((t) => [t.id, { total: CERO, personas: 0 }]));
@@ -764,14 +787,23 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     r.totalFilas++;
     const codigo = (celdas[indices[COLUMNA_CODIGO.clave]] ?? "").trim();
     const error = (mensaje: string, columna?: string) => r.incidencias.push({ linea, columna, severidad: "ERROR", mensaje });
-    // El archivo trae a todos los empleados: sólo se importan las filas con algún monto.
-    // Una fila vacía no se toca, aunque sea de alguien inactivo o de otro código.
-    const conDatos = columnasTipo.some((t) => !v.vacia(celdas[indices[claveTipo(t.id)]]))
-      || columnasHoras.some((rc) => !v.vacia(celdas[indices[claveHoras(rc.clave)]]))
-      || (conDias && !v.vacia(celdas[indices[CLAVE_DIAS_COLUMNA]]))
+    /** Lo que traía la celda al descargarse, si el archivo lo dice. */
+    const traia = (columna: string): number | null => (codigo && exportado ? exportado.get(claveExportada(codigo, columna)) ?? null : null);
+    /** Venía con un monto (u horas) al descargarse y llega vacía: la persona la borró. */
+    const borrada = (bruto: string | undefined, columna: string) => v.vacia(bruto) && (traia(columna) ?? 0) !== 0;
+    const diasBorrados = conDias && v.vacia(celdas[indices[CLAVE_DIAS_COLUMNA]]) && traia(CODIGO_DIAS) !== null;
+    // El archivo trae a todos los empleados: sólo se importan las filas con algún monto, o
+    // con alguno borrado. Una fila vacía no se toca, aunque sea de alguien inactivo o de otro código.
+    const conDatos = columnasTipo.some((t) => !v.vacia(celdas[indices[claveTipo(t.id)]]) || borrada(celdas[indices[claveTipo(t.id)]], t.codigo))
+      || columnasHoras.some((rc) => !v.vacia(celdas[indices[claveHoras(rc.clave)]]) || borrada(celdas[indices[claveHoras(rc.clave)]], rc.codigo))
+      || (conDias && (!v.vacia(celdas[indices[CLAVE_DIAS_COLUMNA]]) || diasBorrados))
       || (conBase && br !== null && !v.vacia(celdas[indices[CLAVE_BASE_RAP_COLUMNA]]));
     if (!conDatos) {
-      if (codigo) r.sinMontos++;
+      if (codigo) {
+        r.sinMontos++;
+        const emp = ctx.empleados.get(codigo.toLowerCase());
+        if (emp && alcanza(emp)) revisarVacias(emp, celdas);
+      }
       continue;
     }
     if (!codigo || /total/i.test(codigo)) {
@@ -802,17 +834,19 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     const planilla = ctx.planillas.get(emp.id);
     const cerrada = planilla && (planilla.estado === "APROBADA" || planilla.estado === "PAGADA");
     let cambiaAlgo = false;
+    revisarVacias(emp, celdas);
 
     // Días trabajados: lo primero del archivo y de la vista previa.
     if (conDias) {
       const bruto = celdaMonto(celdas[indices[CLAVE_DIAS_COLUMNA]]);
-      if (!v.vacia(bruto)) {
-        const leido = v.decimal(bruto, { min: 0, max: diasTope });
+      if (!v.vacia(bruto) || diasBorrados) {
+        const porOmision = diasHoy?.porOmision.get(emp.id) ?? diasTope;
+        // Borrados: vuelven a ser los días con derecho a salario.
+        const leido = diasBorrados ? { ok: true as const, valor: money(porOmision) } : v.decimal(bruto, { min: 0, max: diasTope });
         if (!leido.ok) error(`${leido.error} Los días trabajados van de 0 a ${diasTope} en una planilla ${ctx.periodo.tipo.toLowerCase()}.`, ETIQUETA_DIAS);
         else {
           const nuevo = Number(leido.valor.toFixed(2));
           const fijado = diasHoy?.fijados.get(emp.id) ?? null;
-          const porOmision = diasHoy?.porOmision.get(emp.id) ?? diasTope;
           const d = decidirDias(fijado, porOmision, nuevo);
           if (nuevo > porOmision) {
             r.incidencias.push({
@@ -858,14 +892,15 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       const notas: string[] = [];
       for (const rc of columnasHoras) {
         const bruto = celdaMonto(celdas[indices[claveHoras(rc.clave)]]);
-        // Vacía: ese recargo no se toca. Para no pagar horas de ese recargo este período, 0.
-        if (v.vacia(bruto)) continue;
-        const leido = v.decimal(bruto, { min: 0, max: HORAS_MAXIMAS_PERIODO });
+        // Vacía: ese recargo no se toca. Para no pagar horas de ese recargo este período, 0 o borrarlas.
+        const seBorro = borrada(bruto, rc.codigo);
+        if (v.vacia(bruto) && !seBorro) continue;
+        const leido = seBorro ? { ok: true as const, valor: CERO } : v.decimal(bruto, { min: 0, max: HORAS_MAXIMAS_PERIODO });
         if (!leido.ok) { error(leido.error, rc.etiqueta); continue; }
         const d = decidirHoras(fijada?.[rc.clave] ?? null, deMarcajes[rc.clave], Number(leido.valor.toFixed(2)));
         if (d.accion === "IGUAL") { r.sinCambio++; continue; }
         horas[rc.clave] = d.accion === "QUITAR" ? null : d.valor.toFixed(2);
-        notas.push(`${rc.porcentaje} %: ${textoHoras(d.antes)} → ${textoHoras(d.despues)}${d.accion === "QUITAR" ? ", las de los marcajes" : ""}`);
+        notas.push(`${rc.porcentaje} %: ${textoHoras(d.antes)} → ${textoHoras(d.despues)}${d.accion === "QUITAR" ? ", las de los marcajes" : ""}${seBorro ? " (las borró en el archivo)" : ""}`);
       }
       const primera = RECARGOS.find((rc) => rc.clave in horas);
       if (primera) {
@@ -894,14 +929,22 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
 
     for (const t of columnasTipo) {
       const bruto = celdaMonto(celdas[indices[claveTipo(t.id)]]);
-      // Vacía: ese tipo no se toca. Para no cobrarlo este período se escribe 0 (o el «-» contable).
-      if (v.vacia(bruto)) continue;
-      const leido = v.decimal(bruto, { min: 0, max: MONTO_MAXIMO });
+      // Vacía: ese tipo no se toca, salvo que el archivo traiga un monto ahí y la persona lo
+      // haya borrado. Para no cobrarlo este período: borrarlo, o escribir 0 (o el «-» contable).
+      const seBorro = borrada(bruto, t.codigo);
+      if (v.vacia(bruto) && !seBorro) continue;
+      const leido = seBorro ? { ok: true as const, valor: CERO } : v.decimal(bruto, { min: 0, max: MONTO_MAXIMO });
       if (!leido.ok) { error(leido.error, etiquetaTipo(t)); continue; }
       const nuevo = leido.valor;
       const decision = decidirCelda(ctx.estados.get(`${emp.id}|${t.id}`), nuevo);
       if (decision.accion === "IGUAL") { r.sinCambio++; continue; }
-      if (decision.accion === "ERROR") { error(decision.mensaje, etiquetaTipo(t)); continue; }
+      if (decision.accion === "ERROR") {
+        const cuotas = ctx.estados.get(`${emp.id}|${t.id}`)?.otros ?? CERO;
+        error(seBorro
+          ? `Borró el monto, pero este tipo lleva ${lempiras(cuotas)} en cuotas de préstamo o descuentos a plazo, que siguen su curso: desde aquí no se quitan. Para no cobrar una cuota, cámbiela en la deducción; si no, vuelva a escribir ${lempiras(cuotas)}.`
+          : decision.mensaje, etiquetaTipo(t));
+        continue;
+      }
       if (!emp.cobra) { error("El empleado no está activo: no se le pueden poner montos.", etiquetaTipo(t)); continue; }
       if (cerrada) { error(`La planilla de este período ya está ${ESTADO_PLANILLA[planilla.estado]}: sus deducciones no se pueden cambiar.`, etiquetaTipo(t)); continue; }
       // La ficha con «Deducir RAP» apagado no retiene RAP: lo escrito no se guarda.
@@ -921,6 +964,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       else r.cambian++;
       const estado = ctx.estados.get(`${emp.id}|${t.id}`);
       const notas = [`${decision.antes.isZero() ? "—" : lempiras(decision.antes)} → ${decision.despues.isZero() ? "—" : lempiras(decision.despues)}`];
+      if (seBorro) notas.push("lo borró en el archivo");
       if (decision.accion === "PONER" && estado && !estado.cadaPlanilla.isZero()) {
         const fijo = lempiras(estado.cadaPlanilla);
         const deLey = esIsr(t) ? "ISR" : esRap(t) ? "RAP" : null;
@@ -1007,6 +1051,14 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     r.incidencias.push({
       linea: L, columna: c.cabecera, severidad: "AVISO",
       mensaje: `La columna suma ${lempiras(money(c.total))} en las filas de empleados, pero la fila de totales del archivo dice ${lempiras(money(c.delArchivo))} (${diferencia.isNegative() ? "faltan" : "sobran"} ${lempiras(diferencia.abs())}). Revise que no falte ni sobre una fila, o que el total del archivo no esté desactualizado.`,
+    });
+  }
+  r.vaciasConMonto = vaciasConMonto.cuantas;
+  if (vaciasConMonto.cuantas) {
+    const n = vaciasConMonto.cuantas;
+    r.incidencias.push({
+      linea: L, severidad: "AVISO",
+      mensaje: `${n === 1 ? "Una celda vacía tiene" : `${n} celdas vacías tienen`} monto en el sistema y no se ${n === 1 ? "cambia" : "cambian"} (${vaciasConMonto.ejemplos.join("; ")}${n > vaciasConMonto.ejemplos.length ? "; …" : ""}). Este archivo no dice qué traía al descargarse, así que una celda vacía no quita nada: para quitar un monto escriba 0. En un formato descargado de nuevo (Deducciones → Exportar), basta con borrarlo.`,
     });
   }
   if (totalesSinRotulo) {
@@ -1448,7 +1500,7 @@ export function armarMatriz(
   baseRap: ContextoBaseRap | null = null,
   /** Con la columna de días trabajados: lo que dirá la celda de cada empleado. */
   dias: { tipo: PeriodoPlanilla["tipo"]; valor: (empleadoId: string) => number | null } | null = null
-): { columnas: ColumnaCsv[]; filas: string[][]; total: Money } {
+): { columnas: ColumnaCsv[]; filas: string[][]; total: Money; exportado: Array<{ codigo: string; columna: string; valor: number }> } {
   const montos = empleados.map((e) => tipos.map((t) => {
     const estado = estados.get(`${e.id}|${t.id}`);
     return estado ? totalDeCelda(estado) : CERO;
@@ -1467,8 +1519,13 @@ export function armarMatriz(
     ...(baseRap ? [valorBaseRap(baseRap, e.id)?.toFixed(2) ?? ""] : []),
     ...orden.map((j) => (montos[i][j].isZero() ? "" : montos[i][j].toFixed(2))),
   ]);
+  // Lo que trae cada celda: al subirlo, un monto (o los días) que venía y llega vacío se borró a propósito.
+  const exportado = empleados.flatMap((e, i) => [
+    ...(dias && dias.valor(e.id) !== null ? [{ codigo: e.codigo, columna: CODIGO_DIAS, valor: dias.valor(e.id)! }] : []),
+    ...orden.filter((j) => !montos[i][j].isZero()).map((j) => ({ codigo: e.codigo, columna: tipos[j].codigo, valor: Number(montos[i][j].toFixed(2)) })),
+  ]);
   // El total es de deducciones: la base no suma.
-  return { columnas, filas, total: sumar(...montos.flat()) };
+  return { columnas, filas, total: sumar(...montos.flat()), exportado };
 }
 
 /** Lo que dicen las instrucciones de la columna de la retención RAP (también el formato de captura). */
@@ -1502,7 +1559,7 @@ export function notasMatriz(periodo: PeriodoPlanilla, baseRap: ContextoBaseRap |
   return [
     `Deducciones ${frasePeriodo(periodo, "de")} (planilla ${periodo.tipo.toLowerCase()}, ${rangoPeriodo(periodo.desde, periodo.hasta)}).`,
     "Vienen todos los empleados activos de la planilla. Cada celda es lo que se descuenta de ese tipo al empleado en el período.",
-    "Al importar sólo cuentan las filas con algún monto: una fila vacía no se toca. Una celda vacía tampoco cambia nada; para no cobrar un tipo en este período, escriba 0.",
+    "Para no cobrar un tipo en este período, borre su monto o escriba 0. Una celda o una fila que ya venía vacía no cambia nada. El libro recuerda lo que traía cada celda: súbalo como .xlsx (guardado como CSV, una celda vacía ya no quita nada y hay que escribir 0).",
     ...deDias,
     ...deLaBase,
     ...delIsr,

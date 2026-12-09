@@ -39,7 +39,7 @@ export default function OpcionesFormato({
         <input type="checkbox" className="mt-0.5 h-4 w-4" checked={conMontos} onChange={(e) => onConMontos(e.target.checked)} />
         <span>
           Con los montos que ya hay en el período
-          <span className="block text-xs text-gray-500">Sin marcar, sale en blanco para llenarlo completo. Una celda vacía al importar no cambia nada.</span>
+          <span className="block text-xs text-gray-500">Sin marcar, sale en blanco para llenarlo completo. Al importar, un monto que borre se quita; una celda que ya venía vacía no cambia nada.</span>
         </span>
       </label>
 

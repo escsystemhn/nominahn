@@ -3,9 +3,9 @@ import ExcelJS from "exceljs";
 import { money, type Money } from "@/lib/payroll/money";
 import { periodoDeNombreArchivo } from "@/lib/payroll/periodos-planilla";
 import { columnasDelFormato, construirFormato, construirFormatoGrupo, encabezadoDosLineas, nombreArchivoFormato, nombreArchivoGrupo, periodoDeHojaGrupo, type DatosFormato, type DatosFormatoGrupo } from "@/lib/importacion/formato-captura";
-import { validarMontos, type ContextoMontos, type EstadoCelda, type OperacionHorasExtra, type OperacionMonto, type TipoColumna } from "@/lib/importacion/montos-periodo";
+import { armarMatriz, validarMontos, type ContextoMontos, type EstadoCelda, type OperacionHorasExtra, type OperacionMonto, type TipoColumna } from "@/lib/importacion/montos-periodo";
 import type { ClaveRecargo, HorasFijadas, HorasPorRecargo } from "@/lib/payroll/horas-extra-periodo";
-import { leerArchivoDeMontos, xlsxATexto } from "@/lib/importacion/xlsx";
+import { leerArchivoDeMontos, plantillaXlsx, xlsxATexto } from "@/lib/importacion/xlsx";
 
 const PERIODO = { tipo: "QUINCENAL" as const, desde: "2026-12-01", hasta: "2026-12-15" };
 const T = (id: string, codigo: string, nombre: string, categoria: string): TipoColumna => ({ id, codigo, nombre, categoria });
@@ -298,7 +298,7 @@ describe("el formato por grupo", () => {
 
   it("una hoja por planilla, con las sucursales una debajo de otra y el total del grupo al final", async () => {
     const libro = await leerLibro(await construirFormatoGrupo(datosGrupo()));
-    expect(libro.worksheets.map((w) => `${w.name}:${w.state}`)).toEqual(["Quincenal:visible", "Mensual:visible", "Instrucciones:visible", "g360-periodos:veryHidden"]);
+    expect(libro.worksheets.map((w) => `${w.name}:${w.state}`)).toEqual(["Quincenal:visible", "Mensual:visible", "Instrucciones:visible", "g360-exportado:veryHidden", "g360-periodos:veryHidden"]);
     const q = libro.getWorksheet("Quincenal")!;
     const texto = (r: number, c: number) => String(q.getCell(r, c).value ?? "");
     const formula = (r: number, c: number) => (q.getCell(r, c).value as { formula: string }).formula;
@@ -394,5 +394,123 @@ describe("el formato por grupo", () => {
     otro.getWorksheet("g360-periodos")!.getCell(2, 3).value = "2026-13-01";
     const danado = await leerArchivoDeMontos("g.xlsx", new Uint8Array(await otro.xlsx.writeBuffer()));
     expect(danado.ok).toBe(false);
+  });
+});
+
+// ─── Un monto borrado del archivo se quita (pedido del 2026-12-09) ──────────
+//
+// «Celda vacía: no cambia nada» hacía que un monto BORRADO tampoco se quitara: el archivo
+// decía «no hay cambios». El libro guarda en una hoja muy oculta lo que traía cada celda.
+
+describe("lo que se borra del formato se quita", () => {
+  /** 010003 tiene su préstamo BANCATLAN como monto del período ya importado (no de cada planilla). */
+  function conNovedad(o: Partial<ContextoMontos> = {}): ContextoMontos {
+    const c = { ...contexto(), ...o };
+    c.estados.set("e3|bat", { novedad: { id: "n1", monto: money(1959.37) }, cadaPlanilla: money(0), otros: money(0) });
+    return c;
+  }
+  /** Descarga el formato, lo edita como en Excel y lo vuelve a leer como lo hace el importador. */
+  async function editarYLeer(bytes: Uint8Array, editar: (libro: ExcelJS.Workbook) => void) {
+    const libro = await leerLibro(bytes);
+    editar(libro);
+    const l = await leerArchivoDeMontos("x.xlsx", new Uint8Array(await libro.xlsx.writeBuffer()));
+    if (!l.ok || l.texto === undefined) throw new Error("no se leyó");
+    return l;
+  }
+  const montos = (r: ReturnType<typeof validarMontos>) =>
+    (r.operaciones as OperacionMonto[]).filter((o) => o.clase === "MONTO_PERIODO").map((o) => `${o.empleadoId}|${o.tipoDeduccionId}|${o.accion}|${o.monto}`);
+
+  it("el libro guarda, en una hoja que Excel no deja mostrar, lo que traía cada celda", async () => {
+    const libro = await leerLibro(await construirFormato(datos()));
+    expect(libro.getWorksheet("g360-exportado")?.state).toBe("veryHidden");
+    const l = await leerArchivoDeMontos("x.xlsx", await construirFormato(datos()));
+    if (!l.ok || !l.exportado) throw new Error("sin hoja oculta");
+    expect([...l.exportado.entries()].sort()).toEqual([
+      ["010001|AFP-ATL", 900], ["010001|COOP-AUDI", 500], ["010003|PTMO-BANCATLAN", 1959.37], ["010114|ISR-FIJO", 2500],
+    ]);
+  });
+
+  it("borrado el único monto de una fila (como el caso de Edbin): se quita, aunque la fila quede vacía", async () => {
+    const l = await editarYLeer(await construirFormato(datos()), (libro) => { libro.getWorksheet("Deducciones")!.getCell(14, 5).value = null; });
+    const r = validarMontos(l.texto!, { ...conNovedad(), exportado: l.exportado }, () => true);
+    expect(montos(r)).toEqual(["e3|bat|QUITAR|0.00"]);
+    expect(r.seQuitan).toBe(1);
+    expect(r.previsualizacion[0]).toMatchObject({ accion: "QUITAR", cambios: [expect.stringMatching(/1,959\.37 → —/), "lo borró en el archivo"] });
+    expect(r.incidencias).toEqual([]);
+  });
+
+  it("borrado uno de cada planilla: no se cobra en este período, y vuelve en el siguiente", async () => {
+    const l = await editarYLeer(await construirFormato(datos()), (libro) => { libro.getWorksheet("Deducciones")!.getCell(9, 4).value = null; });
+    const r = validarMontos(l.texto!, { ...contexto(), exportado: l.exportado }, () => true);
+    expect(montos(r)).toEqual(["e1|audi|PONER|0.00"]);
+    expect(r.previsualizacion[0].cambios).toEqual([expect.stringMatching(/500\.00 → —/), "lo borró en el archivo", expect.stringMatching(/no se cobra en este período/)]);
+  });
+
+  it("una celda que ya venía vacía no quita nada, aunque en el sistema se haya puesto un monto después", async () => {
+    const bytes = await construirFormato(datos());
+    const ctx = contexto();
+    ctx.estados.set("e2|vales", { novedad: { id: "n2", monto: money(100) }, cadaPlanilla: money(0), otros: money(0) });
+    const l = await editarYLeer(bytes, () => {});
+    const r = validarMontos(l.texto!, { ...ctx, exportado: l.exportado }, () => true);
+    expect(r.operaciones).toEqual([]);
+    expect(r.incidencias).toEqual([]);
+  });
+
+  it("borrada una cuota de préstamo, que sigue su curso: no se puede, y se explica", async () => {
+    const ctx = contexto();
+    ctx.estados.set("e3|bat", { novedad: null, cadaPlanilla: money(0), otros: money(1959.37) });
+    const l = await editarYLeer(await construirFormato(datos()), (libro) => { libro.getWorksheet("Deducciones")!.getCell(14, 5).value = null; });
+    const r = validarMontos(l.texto!, { ...ctx, exportado: l.exportado }, () => true);
+    expect(r.operaciones).toEqual([]);
+    expect(r.incidencias.map((i) => `${i.severidad}|${i.mensaje}`)).toEqual([expect.stringMatching(/^ERROR\|Borró el monto, pero este tipo lleva L\s?1,959\.37 en cuotas/)]);
+  });
+
+  it("sin la hoja oculta (un CSV, o un formato descargado antes): vacía no quita nada, pero avisa qué quedó", async () => {
+    const l = await editarYLeer(await construirFormato(datos()), (libro) => {
+      libro.getWorksheet("Deducciones")!.getCell(14, 5).value = null;
+      libro.removeWorksheet(libro.getWorksheet("g360-exportado")!.id);
+    });
+    expect(l.exportado).toBeNull();
+    const r = validarMontos(l.texto!, { ...conNovedad(), exportado: l.exportado }, () => true);
+    expect(r.operaciones).toEqual([]);
+    expect(r.incidencias.map((i) => `${i.severidad}|${i.mensaje}`)).toEqual([
+      expect.stringMatching(/^AVISO\|Una celda vacía tiene monto en el sistema y no se cambia \(010003, Préstamo BANCATLAN: L\s?1,959\.37\)\..*escriba 0.*basta con borrarlo/),
+    ]);
+  });
+
+  it("horas borradas: no se pagan en el período; días borrados: vuelven a los días con derecho a salario", async () => {
+    const conDias = datos({ horas: horasHoy, dias: (e) => (e === "e1" ? 13 : 15) });
+    // Columnas: código, nombre, días (3), horas 25/50/75/100 (4 a 7) y las deducciones.
+    const l = await editarYLeer(await construirFormato(conDias), (libro) => {
+      const h = libro.getWorksheet("Deducciones")!;
+      h.getCell(9, 3).value = null;  // 010001: tenía 13 días escritos
+      h.getCell(9, 4).value = null;  // 010001: 6 h al 25 % de los marcajes
+    });
+    const ctx: ContextoMontos = {
+      ...contexto({ fijadas: FIJADAS, marcajes: MARCAJES }),
+      dias: { fijados: new Map([["e1", 13]]), porOmision: new Map([["e1", 15], ["e2", 15], ["e3", 15]]) },
+      exportado: l.exportado,
+    };
+    const r = validarMontos(l.texto!, ctx, () => true);
+    const ops = r.operaciones as Array<{ clase: string; empleadoId: string; accion: string; horas?: unknown; dias?: unknown }>;
+    expect(ops.map((o) => `${o.clase}|${o.empleadoId}|${o.accion}|${JSON.stringify(o.horas ?? o.dias ?? null)}`)).toEqual([
+      "DIAS_TRABAJADOS|e1|QUITAR|null",
+      'HORAS_EXTRA|e1|PONER|{"diurnas":"0.00"}',
+    ]);
+  });
+
+  it("la lista por empleado también recuerda lo que traía cada celda", async () => {
+    const empleados = Object.values(EMPLEADOS).map((e) => ({ ...e, departamento: "Ventas" }));
+    const ctx = conNovedad();
+    const { columnas, filas, exportado } = armarMatriz(empleados, COLUMNAS, ctx.estados);
+    const libro = await leerLibro(await plantillaXlsx(columnas, filas, { exportado }));
+    const datosHoja = libro.getWorksheet("Datos")!;
+    const col = (datosHoja.getRow(1).values as unknown[]).findIndex((v) => String(v).includes("(PTMO-BANCATLAN)"));
+    const fila = filas.findIndex((f) => f[0] === "010003") + 2;
+    datosHoja.getCell(fila, col).value = null;
+    const l = await leerArchivoDeMontos("x.xlsx", new Uint8Array(await libro.xlsx.writeBuffer()));
+    if (!l.ok || l.texto === undefined) throw new Error("no se leyó");
+    const r = validarMontos(l.texto, { ...ctx, exportado: l.exportado }, () => true);
+    expect(montos(r)).toEqual(["e3|bat|QUITAR|0.00"]);
   });
 });

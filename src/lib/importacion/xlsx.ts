@@ -12,6 +12,7 @@ import { celdaCsv } from "@/lib/reportes/formato";
 import { decodificar } from "./csv";
 import { MAX_FILAS_ARCHIVO } from "./lote";
 import type { ColumnaCsv } from "./tipos";
+import { claveExportada, type CeldasExportadas } from "./celdas-exportadas";
 import { TIPOS_PLANILLA, errorDePeriodo, type PeriodoPlanilla, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 
 /** Para `leerArchivo`: un .xls antiguo es otro formato que no sabemos leer. */
@@ -150,23 +151,75 @@ export interface HojaDePeriodo {
   nombre: string;
   periodo: PeriodoPlanilla;
   texto: string;
+  /** Lo que traía cada celda al descargarse (`HOJA_EXPORTADO`), o null si el libro no lo dice. */
+  exportado: CeldasExportadas | null;
 }
 
 /** Un archivo de montos: una sola hoja (lo de siempre) o el libro por grupo, con varias. */
 export type LecturaMontos =
-  | { ok: true; texto: string; hojas?: undefined }
-  | { ok: true; hojas: HojaDePeriodo[]; texto?: undefined }
+  | { ok: true; texto: string; exportado: CeldasExportadas | null; hojas?: undefined }
+  | { ok: true; hojas: HojaDePeriodo[]; texto?: undefined; exportado?: undefined }
   | { ok: false; error: string };
+
+// ─── LO QUE TRAÍA CADA CELDA (pedido de Edbin, 2026-12-09) ──────────────────────
+//
+// «Celda vacía: no cambia nada» protege lo que nadie tocó, pero un monto que la persona
+// BORRA del archivo también llegaba vacío y no se quitaba. El formato y la lista por
+// empleado guardan en una hoja MUY oculta lo que traía cada celda al descargarse: una
+// celda que venía con algo y llega vacía se borró a propósito. Sin esa hoja (un CSV, un
+// archivo hecho a mano o descargado antes), vacía sigue sin cambiar nada.
+
+/** La hoja oculta: hoja | código del empleado | columna (código del tipo, «HE-25», «DIAS») | valor. */
+export const HOJA_EXPORTADO = "g360-exportado";
+
+export { claveExportada, type CeldasExportadas } from "./celdas-exportadas";
+
+export interface CeldaExportada {
+  hoja: string;
+  codigo: string;
+  columna: string;
+  valor: number;
+}
+
+/** Escribe la hoja oculta. Va aunque no haya ninguna celda con algo: dice que el libro sabe lo que traía. */
+export function escribirExportado(libro: ExcelJS.Workbook, celdas: readonly CeldaExportada[]): void {
+  const hoja = libro.addWorksheet(HOJA_EXPORTADO, { state: "veryHidden" });
+  hoja.addRow(["hoja", "codigo", "columna", "valor"]);
+  for (const c of celdas) hoja.addRow([c.hoja, c.codigo, c.columna, c.valor]);
+}
+
+/** Hoja → celdas exportadas, o null si el libro no trae la hoja oculta. */
+function leerExportado(libro: ExcelJS.Workbook): Map<string, CeldasExportadas> | null {
+  const hoja = libro.getWorksheet(HOJA_EXPORTADO);
+  if (!hoja) return null;
+  const porHoja = new Map<string, CeldasExportadas>();
+  for (let r = 2; r <= hoja.rowCount; r++) {
+    const fila = hoja.getRow(r);
+    const [nombre, codigo, columna] = [1, 2, 3].map((c) => textoDeCelda(fila.getCell(c).value).trim());
+    const valor = Number(textoDeCelda(fila.getCell(4).value));
+    if (!nombre || !codigo || !columna || !Number.isFinite(valor)) continue;
+    const celdas = porHoja.get(nombre) ?? new Map<string, number>();
+    celdas.set(claveExportada(codigo, columna), valor);
+    porHoja.set(nombre, celdas);
+  }
+  return porHoja;
+}
 
 const LIBRO_DANADO = "La hoja de períodos del libro está dañada: vuelva a descargar el formato por grupo.";
 
 /** El libro por grupo hoja por hoja, con su período; cualquier otro archivo, como siempre. */
 export async function leerArchivoDeMontos(nombre: string, bytes: Uint8Array): Promise<LecturaMontos> {
-  if (!/\.xlsx$/i.test(nombre)) return { ok: true, texto: decodificar(bytes) };
+  if (!/\.xlsx$/i.test(nombre)) return { ok: true, texto: decodificar(bytes), exportado: null };
   const c = await cargarLibroXlsx(bytes);
   if (!c.ok) return c;
+  const exportado = leerExportado(c.libro);
   const control = c.libro.getWorksheet(HOJA_PERIODOS);
-  if (!control) return hojaPrincipal(c.libro);
+  if (!control) {
+    const principal = c.libro.getWorksheet("Datos") ?? c.libro.worksheets[0];
+    const lectura = hojaPrincipal(c.libro);
+    if (!lectura.ok) return lectura;
+    return { ok: true, texto: lectura.texto, exportado: exportado ? (exportado.get(principal?.name ?? "") ?? new Map()) : null };
+  }
 
   const hojas: HojaDePeriodo[] = [];
   let filas = 0;
@@ -181,7 +234,7 @@ export async function leerArchivoDeMontos(nombre: string, bytes: Uint8Array): Pr
     const lectura = hojaATexto(hoja);
     if (!lectura.ok) return lectura;
     filas += hoja.rowCount;
-    hojas.push({ nombre: nombreHoja, periodo, texto: lectura.texto });
+    hojas.push({ nombre: nombreHoja, periodo, texto: lectura.texto, exportado: exportado ? (exportado.get(nombreHoja) ?? new Map()) : null });
   }
   if (!hojas.length) return { ok: false, error: LIBRO_DANADO };
   if (filas > MAX_FILAS_ARCHIVO) {
@@ -225,7 +278,13 @@ export async function plantillaXlsx(
    * `fijarColumnas`: las primeras quedan quietas al desplazarse.
    * `listas`: columnas que se llenan eligiendo de una lista desplegable (clave → valores).
    */
-  opciones: { notas?: readonly string[]; fijarColumnas?: number; listas?: Record<string, readonly string[]> } = {}
+  opciones: {
+    notas?: readonly string[];
+    fijarColumnas?: number;
+    listas?: Record<string, readonly string[]>;
+    /** Lo que trae cada celda (sin la hoja: es «Datos»), para reconocer al subirlo un monto borrado. */
+    exportado?: ReadonlyArray<Omit<CeldaExportada, "hoja">>;
+  } = {}
 ): Promise<Uint8Array> {
   const libro = new ExcelJS.Workbook();
   const datos = libro.addWorksheet("Datos", { views: [{ state: "frozen", ySplit: 1, xSplit: opciones.fijarColumnas ?? 0 }] });
@@ -275,6 +334,7 @@ export async function plantillaXlsx(
   ayuda.getColumn(3).width = 90;
   ayuda.getColumn(4).width = 20;
   ayuda.getColumn(3).alignment = { wrapText: true, vertical: "top" };
+  if (opciones.exportado) escribirExportado(libro, opciones.exportado.map((c) => ({ hoja: datos.name, ...c })));
 
   return new Uint8Array(await libro.xlsx.writeBuffer());
 }

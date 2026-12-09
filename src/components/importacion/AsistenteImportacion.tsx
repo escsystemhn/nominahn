@@ -260,7 +260,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                     {
                       valor: "montos" as const,
                       etiqueta: "Montos del período",
-                      detalle: "Una fila por empleado y una columna por tipo de deducción, como el archivo que se exporta. Pone o corrige lo que se descuenta en una quincena o mes, sin tocar las deducciones de cada planilla. Sólo cuentan las filas con algún monto; una celda vacía no cambia nada y un 0 deja de cobrar ese tipo en el período.",
+                      detalle: "Una fila por empleado y una columna por tipo de deducción, como el archivo que se exporta. Pone o corrige lo que se descuenta en una quincena o mes, sin tocar las deducciones de cada planilla. Un monto que borre del archivo, o un 0, deja de cobrar ese tipo en el período; una celda que ya venía vacía no cambia nada.",
                     },
                     {
                       valor: "filas" as const,
