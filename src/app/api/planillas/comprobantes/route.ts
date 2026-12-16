@@ -25,6 +25,7 @@ import { pdfComprobantes } from "@/lib/payroll/comprobante-pdf";
 import { logosDeSucursales } from "@/lib/organizacion/logo-bd";
 import { jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { correoDeComprobantes } from "@/lib/email/destinatario";
+import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
 import { COOKIE_VISTA_PLANILLA, comparadorPlanilla, leerVista } from "@/lib/payroll/vista-planilla";
 import { nombreCompleto } from "@/lib/utils";
 
@@ -102,10 +103,10 @@ export async function GET(req: NextRequest) {
   const vista = leerVista(req.cookies.get(COOKIE_VISTA_PLANILLA)?.value);
   const comparar = comparadorPlanilla(vista.orden, vista.dir);
   const lugar = (d: (typeof elegidos)[number]) => [d.sucursal?.nombre ?? "", d.division?.nombre ?? "", d.departamento?.nombre ?? ""];
-  const fila = (d: (typeof elegidos)[number]) => ({
+  const fila = (d: (typeof elegidos)[number], pagado = rebajarAusencias(d)) => ({
     nombre: nombreCompleto(d.empleado), fechaIngreso: d.empleado.fechaIngreso, codigo: d.empleado.codigo,
     apellido: [d.empleado.primerApellido, d.empleado.segundoApellido, d.empleado.primerNombre, d.empleado.segundoNombre].filter(Boolean).join(" "),
-    salario: Number(d.salarioBase), bruto: Number(d.totalBruto), deducciones: Number(d.totalDeducciones), neto: Number(d.salarioNeto),
+    salario: Number(pagado.salario), bruto: Number(pagado.bruto), deducciones: Number(pagado.deducciones), neto: Number(d.salarioNeto),
   });
   const ordenados = [...elegidos].sort((a, b) => {
     const la = lugar(a), lb = lugar(b);

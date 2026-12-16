@@ -13,6 +13,7 @@ import { filtroEmpleados, filtroPorEmpleado } from "@/lib/auth/alcance";
 import { etiquetasNiveles, filtroDetallesOrg, filtroEmpleadosOrg, normalizarAlcance } from "@/lib/organizacion/estructura";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { hojasPlanillaDetallada, hojasPorDivision, tablaPlanillaDetallada, tablaResumenPlanilla, ubicacionDeLinea, type LineaPlanilla } from "@/lib/reportes/planilla-estructura";
+import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
 import { comparadorPlanilla, direccionPorOmision, esCampoOrden, type CampoOrden, type FilaOrdenable } from "@/lib/payroll/vista-planilla";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import { deduccionesPorNombre, leerDeduccionesGuardadas } from "@/lib/payroll/deducciones-de-linea";
@@ -171,27 +172,29 @@ export async function GET(req: NextRequest) {
       ? await horasPorRecargoDeLineas(prisma, planillas.flatMap((pl) => pl.detalles.map((d) => ({ ...d, planilla: pl }))))
       : null;
 
+    // Como en la pantalla de la planilla y en el comprobante: los días no trabajados ya van
+    // rebajados del salario, del devengado y del total de deducciones.
     const lineas: LineaPlanilla[] = planillas.flatMap((pl) =>
-      pl.detalles.map((d) => ({
+      pl.detalles.map((d) => ({ d, pagado: rebajarAusencias(d) })).map(({ d, pagado }) => ({
         empleadoId: d.empleadoId,
         nombre: nombreCompleto(d.empleado),
         fechaIngreso: d.empleado.fechaIngreso,
         ubicacion: ubicacionDeLinea(d, conDivisiones),
         dias: Number(d.diasTrabajados),
-        salario: money(d.salarioBase),
+        salario: pagado.salario,
         horasExtra: money(d.montoHorasExtra),
         ...(recargos && money(d.montoHorasExtra).greaterThan(0) ? { horasRecargo: recargos.get(claveDeLinea(d)) ?? null } : {}),
         otrosIngresos: sumar(d.bonificaciones, d.otrosIngresos),
         comisiones: money(d.comisiones),
-        devengado: money(d.totalBruto),
+        devengado: pagado.bruto,
         ihss: money(d.ihssEmpleado),
         rap: money(d.rapEmpleado),
         isr: money(d.isr),
         vecinal: money(d.impuestoVecinal),
         porTipo: deduccionesPorNombre(d, cobradasDe.get(`${pl.id}|${d.empleadoId}`)),
-        ausencias: money(d.ausencias),
+        ausencias: pagado.ausencias,
         incapacidad: money(d.incapacidad),
-        deducciones: money(d.totalDeducciones),
+        deducciones: pagado.deducciones,
         neto: money(d.salarioNeto),
         patronal: sumar(d.ihssEmpleador, d.rapEmpleador, d.infop, d.reservaLaboral),
       }))
@@ -202,10 +205,10 @@ export async function GET(req: NextRequest) {
       const campo = searchParams.get("orden") as CampoOrden;
       const dir = searchParams.get("dir") === "desc" ? "desc" : searchParams.get("dir") === "asc" ? "asc" : direccionPorOmision(campo);
       const comparar = comparadorPlanilla(campo, dir);
-      const filaDe = new Map(planillas.flatMap((pl) => pl.detalles.map((d): [string, FilaOrdenable] => [d.empleadoId, {
+      const filaDe = new Map(planillas.flatMap((pl) => pl.detalles.map((d) => ({ d, pagado: rebajarAusencias(d) })).map(({ d, pagado }): [string, FilaOrdenable] => [d.empleadoId, {
         nombre: nombreCompleto(d.empleado), fechaIngreso: d.empleado.fechaIngreso, codigo: d.empleado.codigo,
         apellido: [d.empleado.primerApellido, d.empleado.segundoApellido, d.empleado.primerNombre, d.empleado.segundoNombre].filter(Boolean).join(" "),
-        salario: Number(d.salarioBase), bruto: Number(d.totalBruto), deducciones: Number(d.totalDeducciones), neto: Number(d.salarioNeto),
+        salario: Number(pagado.salario), bruto: Number(pagado.bruto), deducciones: Number(pagado.deducciones), neto: Number(d.salarioNeto),
       }])));
       const orden = [...filaDe.entries()].sort((a, b) => comparar(a[1], b[1])).map(([id]) => id);
       const posicion = new Map(orden.map((id, i) => [id, i]));

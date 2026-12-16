@@ -1,7 +1,8 @@
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { filtroPorEmpleado } from "@/lib/auth/alcance";
-import { accesoAPlanilla } from "@/lib/payroll/alcance-planilla";
+import { accesoAPlanilla, ausenciasPorPlanilla } from "@/lib/payroll/alcance-planilla";
+import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
 import { resumenDeRevision } from "@/lib/payroll/revision-planilla";
 import { cargarRevision } from "@/lib/payroll/revision-planilla-bd";
 import BarraEstadoPlanilla from "@/components/payroll/BarraEstadoPlanilla";
@@ -161,6 +162,11 @@ export default async function DetallePlanillaPage({
   const porTipo = new Map(planilla.detalles.map((d) => [d.id, deduccionesPorNombre(d, cobradasDe.get(d.empleadoId))]));
   // En el orden que eligió la empresa (Orden de las deducciones): el mismo que al imprimir.
   const tipos = columnasDeDeducciones(porTipo.values(), await nombresEnOrden(prisma));
+  // Los días no trabajados ya van rebajados del salario y del bruto, como en el comprobante
+  // («da el total de ingresos como si hubiera laborado los 15 días», Edbin, 2026-12-16).
+  const pagado = new Map(planilla.detalles.map((d) => [d.id, rebajarAusencias(d)]));
+  const de = (d: Detalle) => pagado.get(d.id)!;
+  const conRebaja = planilla.detalles.some((d) => de(d).rebajado.greaterThan(0));
   const hayAlguno = (f: (d: Detalle) => unknown) => planilla.detalles.some((d) => !money(f(d) as number).isZero());
 
   // Cómo la quiere ver esta persona (cookie): el orden y si ingresos y deducciones van con
@@ -192,7 +198,7 @@ export default async function DetallePlanillaPage({
     // Ingresos: con detalle, sus partes (salario + horas extra + bonificaciones + otros = bruto).
     ...(detalleIngresos
       ? [
-          ...siHay("Salario", "ingresos", (d) => d.salarioBase),
+          ...siHay("Salario", "ingresos", (d) => de(d).salario),
           // Las horas de cada recargo y, después, el total en lempiras.
           ...recargosVisibles.map((r): ColumnaMonto => ({ titulo: `Horas ${r.porcentaje} %`, grupo: "ingresos", valor: (d) => horasDe(d)?.[r.clave] ?? 0, horas: true })),
           ...siHay(separarHoras ? "Total h. extra" : "Monto h. extra", "ingresos", (d) => d.montoHorasExtra),
@@ -201,7 +207,7 @@ export default async function DetallePlanillaPage({
           ...siHay("Comisiones", "ingresos", (d) => d.comisiones),
         ]
       : []),
-    { titulo: "Bruto", grupo: "ingresos", valor: (d) => d.totalBruto, total: detalleIngresos },
+    { titulo: "Bruto", grupo: "ingresos", valor: (d) => de(d).bruto, total: detalleIngresos },
     // Deducciones: con detalle, las de ley y cada tipo; resumidas, sólo su total.
     ...(detalleDeducciones
       ? [
@@ -210,11 +216,12 @@ export default async function DetallePlanillaPage({
           ...siHay("ISR", "ley", (d) => d.isr),
           ...siHay("Vecinal", "ley", (d) => d.impuestoVecinal),
           ...tipos.map((nombre) => ({ titulo: nombre, grupo: "empleado" as const, valor: (d: Detalle) => porTipo.get(d.id)?.get(nombre) ?? CERO })),
-          ...siHay("Ausencias", "empleado", (d) => d.ausencias),
+          // Sólo lo que pasara del salario del período (el cálculo no lo permite).
+          ...siHay("Ausencias", "empleado", (d) => de(d).ausencias),
           ...siHay("Incapacidad", "empleado", (d) => d.incapacidad),
-          { titulo: "Total ded.", grupo: "totales" as const, valor: (d: Detalle) => d.totalDeducciones, total: true },
+          { titulo: "Total ded.", grupo: "totales" as const, valor: (d: Detalle) => de(d).deducciones, total: true },
         ]
-      : [{ titulo: "Total ded.", grupo: "deducciones" as const, valor: (d: Detalle) => d.totalDeducciones, total: true }]),
+      : [{ titulo: "Total ded.", grupo: "deducciones" as const, valor: (d: Detalle) => de(d).deducciones, total: true }]),
     { titulo: "Neto", grupo: "totales", valor: (d) => d.salarioNeto, fuerte: true },
   ];
   // Separadas por recargo, sus columnas reemplazan a la del total de horas.
@@ -256,7 +263,7 @@ export default async function DetallePlanillaPage({
   const filas = new Map(planilla.detalles.map((d): [string, FilaOrdenable] => [d.id, {
     nombre: nombres.get(d.id)!, fechaIngreso: d.empleado.fechaIngreso, codigo: d.empleado.codigo,
     apellido: [d.empleado.primerApellido, d.empleado.segundoApellido, d.empleado.primerNombre, d.empleado.segundoNombre].filter(Boolean).join(" "),
-    salario: Number(d.salarioBase), bruto: Number(d.totalBruto), deducciones: Number(d.totalDeducciones), neto: Number(d.salarioNeto),
+    salario: Number(de(d).salario), bruto: Number(de(d).bruto), deducciones: Number(de(d).deducciones), neto: Number(d.salarioNeto),
   }]));
   const comparar = comparadorPlanilla(vista.orden, vista.dir);
   const ordenados = [...planilla.detalles].sort((a, b) => comparar(filas.get(a.id)!, filas.get(b.id)!));
@@ -305,16 +312,18 @@ export default async function DetallePlanillaPage({
   // Con la jerarquía de nómina se imprime por unidad de entrada; el consolidado queda como la otra opción.
   const separarDeEntrada = opciones.jerarquia && variasDivisiones;
 
+  // Lo mismo en los totales de toda la planilla, aunque la tabla esté filtrada.
+  const rebajaTotal = (await ausenciasPorPlanilla(prisma, [planilla.id])).get(planilla.id) ?? CERO;
   // Con acceso parcial, la suma de las personas que ve: el total de la planilla no le corresponde.
   const resumen = parcial
     ? [
-        { label: "Bruto de su alcance", valor: formatCurrency(sumarPor(planilla.detalles, (d) => d.totalBruto)) },
-        { label: "Deducciones de su alcance", valor: formatCurrency(sumarPor(planilla.detalles, (d) => d.totalDeducciones)) },
+        { label: "Bruto de su alcance", valor: formatCurrency(sumarPor(planilla.detalles, (d) => de(d).bruto)) },
+        { label: "Deducciones de su alcance", valor: formatCurrency(sumarPor(planilla.detalles, (d) => de(d).deducciones)) },
         { label: "Neto de su alcance", valor: formatCurrency(sumarPor(planilla.detalles, (d) => d.salarioNeto)), destacada: true },
       ]
     : [
-        { label: "Total bruto", valor: formatCurrency(planilla.totalBruto) },
-        { label: "Deducciones del empleado", valor: formatCurrency(planilla.totalDeducciones) },
+        { label: "Total bruto", valor: formatCurrency(money(planilla.totalBruto).minus(rebajaTotal)) },
+        { label: "Deducciones del empleado", valor: formatCurrency(money(planilla.totalDeducciones).minus(rebajaTotal)) },
         { label: "Total neto a pagar", valor: formatCurrency(planilla.totalNeto), destacada: true },
         { label: "Aportes patronales", valor: formatCurrency(planilla.totalEmpleador) },
       ];
@@ -542,6 +551,7 @@ export default async function DetallePlanillaPage({
         <p className="text-xs text-gray-500" data-orden-planilla>
           En cada departamento, {describirOrden(vista)}. Montos en lempiras.
           {(!detalleIngresos || !detalleDeducciones) && " Con el detalle apagado, el grupo muestra sólo su total."}
+          {conRebaja && " El salario y el bruto ya van sin los días no trabajados."}
         </p>
         {sinSeparar.length > 0 && (
           <p className="text-xs text-amber-800" data-horas-sin-separar>
@@ -621,7 +631,7 @@ export default async function DetallePlanillaPage({
                       <span>Ingreso {formatDate(d.empleado.fechaIngreso)}, {textoAntiguedad(d.empleado.fechaIngreso, planilla.fechaFin)}</span>
                     </div>
                   </td>
-                  {conDias && <td className="num px-3 py-2">{Number(d.diasTrabajados).toFixed(0)}</td>}
+                  {conDias && <td className="num px-3 py-2">{Number(d.diasTrabajados).toLocaleString("es-HN", { maximumFractionDigits: 2 })}</td>}
                   {conHorasExtra && <td className="num px-3 py-2">{Number(d.horasExtra) === 0 ? celdaMonto(CERO) : Number(d.horasExtra).toFixed(1)}</td>}
                   {columnas.map((c, j) => {
                     // Pagó horas extra que hoy no se pueden separar: una celda en lugar de las de cada recargo.
@@ -636,10 +646,13 @@ export default async function DetallePlanillaPage({
                       );
                     }
                     const aviso = avisoDeCelda(d, c.titulo);
+                    const rebaja = c.titulo === "Salario" && de(d).rebajado.greaterThan(0)
+                      ? `Salario del período ${formatCurrency(d.salarioBase)} menos ${formatCurrency(de(d).rebajado)} por lo no trabajado.`
+                      : undefined;
                     return (
                     <td key={c.titulo} className={cn("num whitespace-nowrap px-3 py-2", empiezaGrupo[j] && "border-l border-gray-200", c.total && "font-medium text-gray-900",
                       c.fuerte && "font-semibold text-gray-900", aviso && "bg-amber-50 font-medium text-amber-900")}
-                      title={c.titulo === "ISR" ? explicarIsr(d.isrDetalle) : aviso} data-aviso-celda={aviso ? "" : undefined}>
+                      title={c.titulo === "ISR" ? explicarIsr(d.isrDetalle) : rebaja ?? aviso} data-aviso-celda={aviso ? "" : undefined}>
                       {celda(c, money(c.valor(d) as number))}
                       {c.titulo === "IHSS" && d.ihssFijo && (
                         <span className="block text-xs text-gray-500" title="Monto fijo pactado en la ficha del empleado">

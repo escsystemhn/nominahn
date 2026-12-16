@@ -53,6 +53,12 @@ describe("estado de cada celda", () => {
     expect(e.otros.toFixed(2)).toBe("500.00");
     expect(totalDeCelda(e).toFixed(2)).toBe("5600.00");
   });
+  it("importado hasta el 30 o hasta el 31 de un mes de 31, es el mismo período", () => {
+    const monto = ded({ monto: 300, fechaInicio: d("2026-12-16"), fechaFin: d("2026-12-31"), observacion: observacionMontoPeriodo({ desde: "2026-12-16", hasta: "2026-12-31" }) });
+    const e = estadosDelPeriodo([monto], { desde: "2026-12-16", hasta: "2026-12-30" }).get("e1|coop")!;
+    expect(e.novedad?.monto.toFixed(2)).toBe("300.00");
+    expect(e.otros.toFixed(2)).toBe("0.00");
+  });
   it("el monto de otro período que también cae aquí (uno mensual) cuenta como fijo y reemplaza a la de cada planilla", () => {
     const e = estadosDelPeriodo([
       ded({ monto: 1000 }),

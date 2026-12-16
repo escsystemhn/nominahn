@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
 import { mesAnteriorA } from "@/lib/payroll/planilla-comisiones";
+import { esFechaIso, finPropuesto, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 
 interface Props {
   empresas: Array<{ id: string; nombre: string }>;
@@ -64,18 +65,9 @@ export default function NuevaPlanillaForm({
   );
 
   function autoFechas(tipo: string, inicio: string) {
-    if (!inicio) return;
-    const from = new Date(inicio);
-    const to = new Date(from);
-    if (tipo === "MENSUAL") {
-      to.setMonth(to.getMonth() + 1);
-      to.setDate(to.getDate() - 1);
-    } else if (tipo === "QUINCENAL") {
-      to.setDate(to.getDate() + 14);
-    } else {
-      to.setDate(to.getDate() + 6);
-    }
-    setForm((f) => ({ ...f, fechaFin: to.toISOString().split("T")[0] }));
+    if (!esFechaIso(inicio)) return;
+    const fechaFin = finPropuesto(tipo as TipoPlanillaPeriodo, inicio);
+    setForm((f) => ({ ...f, fechaFin }));
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -155,7 +147,7 @@ export default function NuevaPlanillaForm({
             <button
               key={t.value}
               type="button"
-              onClick={() => setField("tipo", t.value)}
+              onClick={() => { setField("tipo", t.value); autoFechas(t.value, form.fechaInicio); }}
               className={`rounded-lg border-2 p-3 text-left transition-colors ${
                 form.tipo === t.value ? "border-blue-600 bg-blue-50" : "border-gray-200 hover:border-gray-300"
               }`}

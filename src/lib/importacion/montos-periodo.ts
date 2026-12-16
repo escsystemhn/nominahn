@@ -24,7 +24,7 @@ import {
   esMontoDelPeriodo,
 } from "@/lib/payroll/deducciones";
 import { ESTADOS_QUE_COBRAN } from "@/lib/payroll/elegibles";
-import { frasePeriodo, rangoPeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
+import { finesEquivalentes, frasePeriodo, rangoPeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
 import { calcularRAP, calcularReservaLaboral, type ParametrosLegales } from "@/lib/payroll/calculos-hn";
 import { mesAnterior, mesDe, nombreMes, partesMes, rangoMes, reglaDelMes } from "@/lib/payroll/rap-mes-vencido";
 import { cargarBasesImportadas, cargarDevengadoDelMes, leerBaseRap } from "@/lib/payroll/rap-mes-vencido-bd";
@@ -37,7 +37,7 @@ import { CODIGO_DIAS, ETIQUETA_DIAS, decidirDias, diasDelTipo, diasPorOmision, e
 import {
   HORAS_MAXIMAS_PERIODO, RECARGOS, SIN_HORAS, decidirHoras, recargoDeCabecera, textoHoras, type ClaveRecargo,
 } from "@/lib/payroll/horas-extra-periodo";
-import { cargarDiasFijados, cargarHorasDelPeriodo, type HorasDelPeriodoBd } from "@/lib/payroll/horas-extra-periodo-bd";
+import { cargarDiasFijados, cargarHorasDelPeriodo, registroDelPeriodo, type HorasDelPeriodoBd } from "@/lib/payroll/horas-extra-periodo-bd";
 import { MAX_ORDINARIA_MAS_EXTRA_H } from "@/lib/horarios/ley";
 import { mapearColumnas, normalizarCabecera, parsearCsv, type ColumnaEsperada, type CsvParseado } from "./csv";
 import * as v from "./valores";
@@ -211,11 +211,13 @@ export interface DeduccionParaEstado {
 /** Agrupa las deducciones vigentes en el período por empleado y tipo. Lógica pura: la consulta va aparte. */
 export function estadosDelPeriodo(deducciones: readonly DeduccionParaEstado[], periodo: Pick<PeriodoPlanilla, "desde" | "hasta">): Map<string, EstadoCelda> {
   const estados = new Map<string, EstadoCelda & { reemplazadaPorOtro: boolean }>();
+  // Importado hasta el 30 o hasta el 31 de un mes de 31, es el mismo período.
+  const fines = finesEquivalentes(periodo.desde, periodo.hasta);
   for (const d of deducciones) {
     const clave = `${d.empleadoId}|${d.tipoDeduccionId}`;
     const e = estados.get(clave) ?? { ...VACIO, reemplazadaPorOtro: false };
     if (esMontoDelPeriodo(d)) {
-      if (dia(d.fechaInicio) === periodo.desde && d.fechaFin && dia(d.fechaFin) === periodo.hasta && !e.novedad) {
+      if (dia(d.fechaInicio) === periodo.desde && d.fechaFin && fines.includes(dia(d.fechaFin)) && !e.novedad) {
         e.novedad = { id: d.id, monto: money(d.monto) };
       } else {
         // El de otro período que también cae aquí (uno mensual en una quincena): lo
@@ -1305,10 +1307,12 @@ export async function aplicarMontos(
       empleadoId: { in: empleadoIds },
       activo: true,
       fechaInicio: fecha(periodo.desde),
-      fechaFin: fecha(periodo.hasta),
+      fechaFin: { in: finesEquivalentes(periodo.desde, periodo.hasta).map(fecha) },
       observacion: { startsWith: MARCA_MONTO_PERIODO },
     },
     select: { id: true, empleadoId: true, tipoDeduccionId: true },
+    // Del más nuevo al más viejo: en el mapa queda el primero que se creó, el mismo que muestra la revisión.
+    orderBy: { createdAt: "desc" },
   });
   const porClave = new Map(existentes.map((d) => [`${d.empleadoId}|${d.tipoDeduccionId}`, d.id]));
 
@@ -1387,6 +1391,32 @@ export async function aplicarBasesRap(
 }
 
 /**
+ * El registro de horas y días de una persona en el período, aunque se haya escrito hasta el
+ * otro último día (30 o 31): se corrige ése en vez de dejar dos. Con dos de antes, el último
+ * escrito, que es el que lee la planilla.
+ */
+const buscarRegistro = (tx: Prisma.TransactionClient, empleadoId: string, periodo: Pick<PeriodoPlanilla, "desde" | "hasta">) =>
+  tx.horasExtraPeriodo.findFirst({
+    where: registroDelPeriodo(empleadoId, periodo.desde, periodo.hasta),
+    orderBy: { updatedAt: "desc" },
+    select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true, diasTrabajados: true },
+  });
+
+/** Corrige el registro que ya hay o crea el del período. Dos importaciones a la vez no lo duplican. */
+async function escribirRegistro(
+  tx: Prisma.TransactionClient,
+  existe: { id: string } | null,
+  empleadoId: string,
+  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">,
+  valores: Partial<Record<ClaveRecargo | "diasTrabajados", string | null>>,
+): Promise<{ id: string }> {
+  const datos = { ...valores, origen: "IMPORTACION" };
+  if (existe) return tx.horasExtraPeriodo.update({ where: { id: existe.id }, data: datos, select: { id: true } });
+  const claves = { empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta) };
+  return tx.horasExtraPeriodo.upsert({ where: { empleadoId_fechaInicio_fechaFin: claves }, update: datos, create: { ...claves, ...datos }, select: { id: true } });
+}
+
+/**
  * Escribe las horas extra del período. Cada operación cambia sólo sus recargos; si los
  * cuatro quedan sin fijar, el registro se borra y la planilla vuelve a los marcajes.
  */
@@ -1401,8 +1431,7 @@ export async function aplicarHorasExtra(
 
   const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
   for (const o of operaciones) {
-    const clave = { empleadoId_fechaInicio_fechaFin: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta) } };
-    const existe = await tx.horasExtraPeriodo.findUnique({ where: clave, select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true, diasTrabajados: true } });
+    const existe = await buscarRegistro(tx, o.empleadoId, periodo);
     const valores: Record<ClaveRecargo, string | null> = {
       diurnas: existe?.diurnas?.toFixed(2) ?? null, mixtas: existe?.mixtas?.toFixed(2) ?? null,
       nocturnas: existe?.nocturnas?.toFixed(2) ?? null, feriado: existe?.feriado?.toFixed(2) ?? null,
@@ -1417,12 +1446,7 @@ export async function aplicarHorasExtra(
       }
       continue;
     }
-    const fila = await tx.horasExtraPeriodo.upsert({
-      where: clave,
-      update: { ...valores, origen: "IMPORTACION" },
-      create: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta), ...valores, origen: "IMPORTACION" },
-      select: { id: true },
-    });
+    const fila = await escribirRegistro(tx, existe, o.empleadoId, periodo, valores);
     if (existe) r.actualizados++;
     else r.creados++;
     r.ids.push(fila.id);
@@ -1445,8 +1469,7 @@ export async function aplicarDiasTrabajados(
 
   const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
   for (const o of operaciones) {
-    const clave = { empleadoId_fechaInicio_fechaFin: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta) } };
-    const existe = await tx.horasExtraPeriodo.findUnique({ where: clave, select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true, diasTrabajados: true } });
+    const existe = await buscarRegistro(tx, o.empleadoId, periodo);
     if (o.accion === "QUITAR" || o.dias === null) {
       if (!existe || existe.diasTrabajados === null) continue;
       const sinHoras = RECARGOS.every((rc) => existe[rc.clave] === null);
@@ -1456,12 +1479,7 @@ export async function aplicarDiasTrabajados(
       r.ids.push(existe.id);
       continue;
     }
-    const fila = await tx.horasExtraPeriodo.upsert({
-      where: clave,
-      update: { diasTrabajados: o.dias, origen: "IMPORTACION" },
-      create: { empleadoId: o.empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta), diasTrabajados: o.dias, origen: "IMPORTACION" },
-      select: { id: true },
-    });
+    const fila = await escribirRegistro(tx, existe, o.empleadoId, periodo, { diasTrabajados: o.dias });
     if (existe?.diasTrabajados != null) r.actualizados++;
     else r.creados++;
     r.ids.push(fila.id);

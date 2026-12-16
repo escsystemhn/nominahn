@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  errorDePeriodo, esFechaIso, esPeriodoEstandar, etiquetaPeriodo, frasePeriodo, nombreArchivoPeriodo,
+  errorDePeriodo, esFechaIso, esPeriodoEstandar, etiquetaPeriodo, finesEquivalentes, finPropuesto, frasePeriodo, nombreArchivoPeriodo,
   periodoDeNombreArchivo, periodoQueContiene, periodosSugeridos,
 } from "@/lib/payroll/periodos-planilla";
 
@@ -26,6 +26,32 @@ describe("períodos de planilla", () => {
     expect(q[1].hasta).toBe("2025-12-31");
     const m = periodosSugeridos("MENSUAL", "2026-03-31", 1, 1);
     expect(m.map((p) => `${p.desde}/${p.hasta}`)).toEqual(["2026-02-01/2026-02-28", "2026-03-01/2026-03-31", "2026-04-01/2026-04-30"]);
+  });
+
+  it("«Nueva planilla» propone el último día de verdad, también en los meses de 31 y en febrero", () => {
+    expect(finPropuesto("QUINCENAL", "2026-12-16")).toBe("2026-12-31"); // antes, el 30
+    expect(finPropuesto("QUINCENAL", "2026-12-01")).toBe("2026-12-15");
+    expect(finPropuesto("QUINCENAL", "2027-02-16")).toBe("2027-02-28"); // antes, el 2 de marzo
+    expect(finPropuesto("MENSUAL", "2026-11-01")).toBe("2026-11-30"); // antes, el 1 de diciembre
+    expect(finPropuesto("MENSUAL", "2026-12-01")).toBe("2026-12-31"); // antes, el 30
+    expect(finPropuesto("SEMANAL", "2026-12-14")).toBe("2026-12-20");
+  });
+
+  it("si no empieza con el período, una quincena de 15 días, un mes corrido o siete días", () => {
+    expect(finPropuesto("QUINCENAL", "2026-12-03")).toBe("2026-12-17");
+    expect(finPropuesto("SEMANAL", "2026-12-16")).toBe("2026-12-22");
+    expect(finPropuesto("MENSUAL", "2026-11-10")).toBe("2026-12-09");
+    expect(finPropuesto("MENSUAL", "2027-01-31")).toBe("2027-02-28");
+  });
+
+  it("hasta el 30 o hasta el 31 de un mes de 31 es el mismo período; otras fechas, no", () => {
+    expect(finesEquivalentes("2026-12-16", "2026-12-31")).toEqual(["2026-12-31", "2026-12-30"]);
+    expect(finesEquivalentes("2026-12-16", "2026-12-30")).toEqual(["2026-12-30", "2026-12-31"]);
+    expect(finesEquivalentes("2026-12-01", "2026-12-30")).toEqual(["2026-12-30", "2026-12-31"]);
+    expect(finesEquivalentes("2026-11-16", "2026-11-30")).toEqual(["2026-11-30"]);
+    expect(finesEquivalentes("2026-12-01", "2026-12-15")).toEqual(["2026-12-15"]);
+    expect(finesEquivalentes("2026-12-24", "2026-12-30")).toEqual(["2026-12-30"]);
+    expect(finesEquivalentes("2026-11-16", "2026-12-31")).toEqual(["2026-12-31"]);
   });
 
   it("nombra los períodos como se dicen", () => {

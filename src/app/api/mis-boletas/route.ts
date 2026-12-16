@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requerirSesion } from "@/lib/auth/guard";
+import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
 
 // GET: lista las boletas (detalles de planilla pagada/aprobada) del empleado autenticado.
 export async function GET() {
@@ -17,6 +18,8 @@ export async function GET() {
     },
     select: {
       id: true,
+      salarioBase: true,
+      ausencias: true,
       totalBruto: true,
       totalDeducciones: true,
       salarioNeto: true,
@@ -26,5 +29,9 @@ export async function GET() {
     take: 60,
   });
 
-  return NextResponse.json(boletas);
+  // Los mismos totales que dice el comprobante: sin los días no trabajados.
+  return NextResponse.json(boletas.map(({ id, salarioNeto, planilla, ...d }) => {
+    const pagado = rebajarAusencias(d);
+    return { id, totalBruto: pagado.bruto, totalDeducciones: pagado.deducciones, salarioNeto, planilla };
+  }));
 }

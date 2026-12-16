@@ -56,6 +56,37 @@ export function periodoQueContiene(tipo: TipoPlanillaPeriodo, fecha: string): Pe
   return { tipo, desde: iso(lunes), hasta: iso(utc(lunes.getUTCFullYear(), lunes.getUTCMonth(), lunes.getUTCDate() + 6)) };
 }
 
+/**
+ * El último día que propone «Nueva planilla» al escribir el primero: el del período estándar
+ * si empieza con él (del 16 al 31 en diciembre, al 28 en febrero). Antes se sumaban 14 días, y
+ * la 2.ª quincena de un mes de 31 quedaba del 16 al 30: no era el período del formato de
+ * captura y la planilla no tomaba sus días ni sus horas extra (2026-12-16).
+ */
+export function finPropuesto(tipo: TipoPlanillaPeriodo, inicio: string): string {
+  const estandar = periodoQueContiene(tipo, inicio);
+  if (estandar.desde === inicio) return estandar.hasta;
+  const f = leer(inicio);
+  const y = f.getUTCFullYear(), m = f.getUTCMonth(), d = f.getUTCDate();
+  if (tipo !== "MENSUAL") return iso(utc(y, m, d + (tipo === "QUINCENAL" ? 14 : 6)));
+  // Un mes corrido: del 10 al 9. Del 31 de enero, hasta el último de febrero.
+  const finDelSiguiente = utc(y, m + 2, 0);
+  return d > finDelSiguiente.getUTCDate() ? iso(finDelSiguiente) : iso(utc(y, m + 1, d - 1));
+}
+
+/**
+ * Los últimos días con que se escribe el MISMO período. El mes de nómina tiene 30 días, así
+ * que la 2.ª quincena y el mes completo de un mes de 31 se escriben hasta el 30 o hasta el 31
+ * y son el mismo período. Los días trabajados, las horas extra y los montos importados con
+ * una fecha valen para la planilla hecha con la otra. El primero es el que se pasó.
+ */
+export function finesEquivalentes(desde: string, hasta: string): string[] {
+  const i = leer(desde), f = leer(hasta);
+  const ultimo = utc(f.getUTCFullYear(), f.getUTCMonth() + 1, 0).getUTCDate();
+  const empiezaPeriodo = i.getUTCDate() === 1 || i.getUTCDate() === 16;
+  if (desde.slice(0, 7) !== hasta.slice(0, 7) || !empiezaPeriodo || ultimo !== 31 || f.getUTCDate() < 30) return [hasta];
+  return [hasta, `${hasta.slice(0, 8)}${f.getUTCDate() === 31 ? "30" : "31"}`];
+}
+
 /** El período estándar siguiente (`paso` = 1) o anterior (`paso` = −1). */
 function vecino(p: PeriodoPlanilla, paso: 1 | -1): PeriodoPlanilla {
   const referencia = paso === 1 ? leer(p.hasta) : leer(p.desde);

@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { alcanceEsTotal, filtroPorEmpleado } from "@/lib/auth/alcance";
-import { filtroPlanillas, totalesVisibles } from "@/lib/payroll/alcance-planilla";
+import { filtroPlanillas, totalesDeLista } from "@/lib/payroll/alcance-planilla";
 import Link from "next/link";
 import { cn, formatCurrency, formatDate, hoyHN } from "@/lib/utils";
 import { requerirPermisoPagina, puede } from "@/lib/auth/guard";
@@ -147,9 +147,9 @@ export default async function PlanillasPage({
     })
     : [];
 
-  // Con alcance limitado, los montos son la suma de las personas que alcanza.
-  const visibles = await totalesVisibles(prisma, usuario, [...planillas, ...delTipo, ...deComisiones].map((p) => p.id));
-  const cifras = (p: { id: string; totalBruto: Prisma.Decimal; totalDeducciones: Prisma.Decimal; totalNeto: Prisma.Decimal }) => visibles?.get(p.id) ?? p;
+  // Con alcance limitado, los montos son la suma de las personas que alcanza. El bruto, sin los días no trabajados.
+  const totales = await totalesDeLista(prisma, usuario, [...planillas, ...delTipo, ...deComisiones]);
+  const cifras = (p: { id: string; totalBruto: Prisma.Decimal; totalDeducciones: Prisma.Decimal; totalNeto: Prisma.Decimal }) => totales.get(p.id) ?? p;
   const dia = (d: Date) => d.toISOString().slice(0, 10);
   const grupos = agruparPorPeriodo(delTipo.map((p) => ({
     id: p.id, tipo: p.tipo as TipoPlanillaPeriodo, desde: dia(p.fechaInicio), hasta: dia(p.fechaFin), estado: p.estado as EstadoLista,

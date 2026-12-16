@@ -15,6 +15,7 @@ import FlechasEmpleado from "@/components/employees/FlechasEmpleado";
 import { leerLista, textoLista, vecinosEmpleado } from "@/lib/empleados/lista";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
+import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
 
 
 const TIPO_PERMISO: Record<string, string> = {
@@ -369,12 +370,13 @@ export default async function FichaEmpleadoPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {emp.planillasDetalle.map((d) => (
+                  {/* Como en la planilla y el comprobante: sin los días no trabajados. */}
+                  {emp.planillasDetalle.map((d) => ({ d, pagado: rebajarAusencias(d) })).map(({ d, pagado }) => (
                     <tr key={d.id}>
                       <td data-titulo className="whitespace-nowrap font-medium text-gray-900">{formatDate(d.planilla.fechaFin)}</td>
                       <td data-etiqueta="Tipo">{etiquetaEstado(d.planilla.tipo)}</td>
-                      <td data-etiqueta="Bruto" className="num whitespace-nowrap">{formatCurrency(Number(d.totalBruto))}</td>
-                      <td data-etiqueta="Deducciones" className="num whitespace-nowrap text-gray-500">{formatCurrency(Number(d.totalDeducciones))}</td>
+                      <td data-etiqueta="Bruto" className="num whitespace-nowrap">{formatCurrency(pagado.bruto)}</td>
+                      <td data-etiqueta="Deducciones" className="num whitespace-nowrap text-gray-500">{formatCurrency(pagado.deducciones)}</td>
                       <td data-etiqueta="Neto" className="num whitespace-nowrap font-medium text-gray-900">{formatCurrency(Number(d.salarioNeto))}</td>
                       <td data-etiqueta="Estado">
                         <EstadoBadge valor={estadoDePlanilla(d.planilla.estado)} />

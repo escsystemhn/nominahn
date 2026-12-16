@@ -11,6 +11,7 @@
  */
 
 import { money, aNumero, sumar, type Money, type MoneyInput } from "./money";
+import { rebajarAusencias } from "./ausencias-rebajadas";
 import type { DatosBoleta } from "./comprobante";
 import { columnasDeDeducciones, deduccionesPorNombre } from "./deducciones-de-linea";
 import { calcularMontoHorasExtra, importesHorasExtra, type BaseHoraNocturna, type HorasExtraPorJornada } from "./calculos-hn";
@@ -323,10 +324,8 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
   // Los días que no trabajó no van como deducción: el salario ya viene rebajado y los días
   // trabajados dicen cuántos fueron («si faltó 1 día, que diga 14»; pedido de Edbin,
   // 2026-12-07). Por eso el total devengado y el de deducciones bajan lo mismo y el neto
-  // no cambia. En la planilla las ausencias siguen en su columna.
-  const salarioPeriodo = money(detalle.salarioBase);
-  const ausencias = money(detalle.ausencias);
-  const rebajado = ausencias.greaterThan(salarioPeriodo) ? salarioPeriodo : ausencias.greaterThan(0) ? ausencias : money(0);
+  // no cambia. La planilla hace lo mismo (2026-12-16).
+  const pagado = rebajarAusencias(detalle);
 
   const sucursal = sucursalDeBoleta(ctx.ubicacion, ctx.empleado);
   const departamento = ctx.ubicacion?.departamento ?? ctx.empleado.departamento;
@@ -362,7 +361,7 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
     salarioMensual: deComisiones ? null : ((s) => (s ? formatCurrency(s) : null))(sueldoMensualAlPeriodo(ctx.empleado, ctx.planilla.fechaFin)),
 
     ingresos: [
-      ...linea("Salario base", salarioPeriodo.minus(rebajado)),
+      ...linea("Salario base", pagado.salario),
       ...(horasExtraPorRecargo(detalle, ctx) ?? linea("Horas extraordinarias", detalle.montoHorasExtra)),
       ...linea("Bonificaciones", detalle.bonificaciones),
       ...linea("Otros ingresos", detalle.otrosIngresos),
@@ -381,12 +380,12 @@ export function construirBoleta(detalle: DetalleBoleta, ctx: ContextoBoleta): Da
       ...deduccionesDelEmpleado(detalle, ctx),
       // Sólo lo que pasara del salario del período (el cálculo no lo permite): lo demás ya
       // está rebajado del salario.
-      ...linea("Ausencias", ausencias.minus(rebajado)),
+      ...linea("Ausencias", pagado.ausencias),
       ...linea(detalle.diasIncapacidadIhss ? `Incapacidad IHSS (${detalle.diasIncapacidadIhss} ${detalle.diasIncapacidadIhss === 1 ? "día" : "días"})` : "Incapacidad IHSS", detalle.incapacidad ?? 0),
     ],
 
-    totalBruto: formatCurrency(aNumero(money(detalle.totalBruto).minus(rebajado))),
-    totalDeducciones: formatCurrency(aNumero(money(detalle.totalDeducciones).minus(rebajado))),
+    totalBruto: formatCurrency(aNumero(pagado.bruto)),
+    totalDeducciones: formatCurrency(aNumero(pagado.deducciones)),
     salarioNeto: formatCurrency(aNumero(detalle.salarioNeto)),
     // Un neto negativo se imprime en cifras, pero no tiene forma de leerse en letras.
     netoEnLetras: neto.isNegative() ? null : montoALetras(aNumero(detalle.salarioNeto)),

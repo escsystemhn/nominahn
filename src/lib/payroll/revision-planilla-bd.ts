@@ -3,6 +3,7 @@ import { correoDeComprobantes } from "@/lib/email/destinatario";
 import { nombreCompleto } from "@/lib/utils";
 import { excesosDeJornada, revisarPlanilla, type DeduccionRevision, type LineaRevision, type RevisionPlanilla } from "./revision-planilla";
 import { puntosRapMesVencido } from "./rap-mes-vencido-bd";
+import { rebajarAusencias } from "./ausencias-rebajadas";
 import { leerDeduccionesGuardadas } from "./deducciones-de-linea";
 import { isrEsManual } from "./isr-personalizado-bd";
 import { rapEsManual } from "./rap-manual-bd";
@@ -10,6 +11,7 @@ import { rapEsManual } from "./rap-manual-bd";
 const CAMPOS_LINEA = {
   empleadoId: true,
   salarioBase: true,
+  ausencias: true,
   diasTrabajados: true,
   horasExtra: true,
   totalBruto: true,
@@ -47,14 +49,16 @@ function porTipoDe(f: Fila, manuales: Manuales): Record<string, DeduccionRevisio
 }
 
 function aLinea(f: Fila, manuales: Manuales): LineaRevision {
+  // Los días no trabajados bajan los ingresos, como en la tabla: no son una deducción que «sube».
+  const pagado = rebajarAusencias(f);
   return {
     empleadoId: f.empleadoId,
     nombre: nombreCompleto(f.empleado),
     salarioBase: f.salarioBase,
     diasTrabajados: f.diasTrabajados,
     horasExtra: f.horasExtra,
-    totalBruto: f.totalBruto,
-    totalDeducciones: f.totalDeducciones,
+    totalBruto: pagado.bruto,
+    totalDeducciones: pagado.deducciones,
     salarioNeto: f.salarioNeto,
     tieneCuenta: !!f.empleado.cuentaBancaria?.trim(),
     tieneCorreo: !!correoDeComprobantes(f.empleado),

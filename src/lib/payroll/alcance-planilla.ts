@@ -11,7 +11,7 @@
 import { NextResponse } from "next/server";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { alcanceEsTotal, filtroPorEmpleado, type UsuarioConAlcance } from "@/lib/auth/alcance";
-import { CERO, type Money } from "./money";
+import { CERO, money, type Money, type MoneyInput } from "./money";
 
 export type AccesoPlanilla = "ninguno" | "parcial" | "total";
 
@@ -74,6 +74,43 @@ export interface TotalesPlanilla {
   totalBruto: Money;
   totalDeducciones: Money;
   totalNeto: Money;
+}
+
+/**
+ * Lo que se rebajó por días no trabajados en cada planilla. Se guarda aparte (`ausencias`),
+ * pero en pantalla va restado del bruto y no como deducción (`ausencias-rebajadas.ts`). El
+ * cálculo nunca deja que pase del salario, así que la suma es lo rebajado.
+ */
+export async function ausenciasPorPlanilla(
+  db: Pick<PrismaClient, "planillaDetalle">,
+  planillaIds: string[],
+  enAlcance: Prisma.PlanillaDetalleWhereInput = {}
+): Promise<Map<string, Money>> {
+  const filas = await db.planillaDetalle.groupBy({
+    by: ["planillaId"],
+    where: { planillaId: { in: planillaIds }, ausencias: { gt: 0 }, ...enAlcance },
+    _sum: { ausencias: true },
+  });
+  return new Map(filas.map((f) => [f.planillaId, f._sum.ausencias ?? CERO]));
+}
+
+/**
+ * Los totales de cada planilla como los muestra la lista: los de la planilla o, con alcance
+ * limitado, los de las personas que alcanza; con los días no trabajados ya rebajados del
+ * bruto, igual que al abrirla.
+ */
+export async function totalesDeLista(
+  db: Pick<PrismaClient, "planillaDetalle">,
+  usuario: UsuarioConAlcance,
+  planillas: ReadonlyArray<{ id: string; totalBruto: MoneyInput; totalDeducciones: MoneyInput; totalNeto: MoneyInput }>
+): Promise<Map<string, TotalesPlanilla>> {
+  const ids = planillas.map((p) => p.id);
+  const [visibles, ausencias] = await Promise.all([totalesVisibles(db, usuario, ids), ausenciasPorPlanilla(db, ids, filtroPorEmpleado(usuario))]);
+  return new Map(planillas.map((p) => {
+    const t = visibles?.get(p.id) ?? p;
+    const rebaja = ausencias.get(p.id) ?? CERO;
+    return [p.id, { totalBruto: money(t.totalBruto).minus(rebaja), totalDeducciones: money(t.totalDeducciones).minus(rebaja), totalNeto: money(t.totalNeto) }];
+  }));
 }
 
 /**
