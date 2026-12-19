@@ -1,6 +1,6 @@
 var R=require("../../../../chunks/[turbopack]_runtime.js")("server/app/api/cron/respaldos/route.js")
 R.c("server/chunks/[root-of-the-server]__00zn7i40wa3ek._.js")
-R.c("server/chunks/[root-of-the-server]__065icqv_7r_fo._.js")
+R.c("server/chunks/[root-of-the-server]__04d9a56m703ql._.js")
 R.c("server/chunks/_0qj21ovrq11a6._.js")
 R.c("server/chunks/src_lib_auth_permisos_ts_1q6awep75sc0c._.js")
 R.c("server/chunks/[root-of-the-server]__1v1-l-83czzsr._.js")

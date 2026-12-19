@@ -1,6 +1,6 @@
 var R=require("../../../../../chunks/[turbopack]_runtime.js")("server/app/api/configuracion/sap/mapeo/route.js")
 R.c("server/chunks/src_lib_auth_guard_ts_0jr6hl0m1so3k._.js")
-R.c("server/chunks/_0zhcpc7njdep2._.js")
+R.c("server/chunks/_13_jpkbmpobh4._.js")
 R.c("server/chunks/_043i7o-p2_6a5._.js")
 R.c("server/chunks/src_lib_auth_permisos_ts_1q6awep75sc0c._.js")
 R.c("server/chunks/[root-of-the-server]__0xhtznaza_mk6._.js")

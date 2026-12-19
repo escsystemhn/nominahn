@@ -767,6 +767,12 @@
       "namedRegex": "^/api/competencias(?:/)?$"
     },
     {
+      "page": "/api/configuracion/adaptacion",
+      "regex": "^/api/configuracion/adaptacion(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/configuracion/adaptacion(?:/)?$"
+    },
+    {
       "page": "/api/configuracion/asistencia",
       "regex": "^/api/configuracion/asistencia(?:/)?$",
       "routeKeys": {},
@@ -1005,6 +1011,12 @@
       "regex": "^/api/deducciones/columnas(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/deducciones/columnas(?:/)?$"
+    },
+    {
+      "page": "/api/deducciones/corregir",
+      "regex": "^/api/deducciones/corregir(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/deducciones/corregir(?:/)?$"
     },
     {
       "page": "/api/deducciones/empleados",

@@ -1,0 +1,3 @@
+module.exports=[85316,e=>{"use strict";var i=e.i(63021),r=e.i(36615);async function o(e,a,{conIdentidad:l}){let d=(0,r.u)(a);if(0===d.length)return{};let s=l?i.Prisma.sql`"primerNombre", "segundoNombre", "primerApellido", "segundoApellido", codigo, identidad`:i.Prisma.sql`"primerNombre", "segundoNombre", "primerApellido", "segundoApellido", codigo`,n=d.map(e=>i.Prisma.sql`translate(lower(concat_ws(' ', ${s})), 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunaeiouun') LIKE ${`%${e.replace(/[\\%_]/g,"\\$&")}%`}`);return{id:{in:(await e.$queryRaw`SELECT id FROM "Empleado" WHERE ${i.Prisma.join(n," AND ")}`).map(e=>e.id)}}}e.s(["f",0,o])}];
+
+//# sourceMappingURL=src_lib_empleados_busqueda_ts_0j9zyhqv94p6q._.js.map
