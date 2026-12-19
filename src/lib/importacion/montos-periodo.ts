@@ -14,11 +14,13 @@
  */
 
 import type { Prisma, PrismaClient, TipoPlanilla } from "@prisma/client";
-import { CERO, money, sumar, type Money } from "@/lib/payroll/money";
+import { CERO, minimo, money, sumar, type Money } from "@/lib/payroll/money";
 import {
   CODIGO_ISR_FIJO,
   CODIGO_RAP_FIJO,
+  MARCA_EN_LUGAR_DE_CUOTA,
   MARCA_MONTO_PERIODO,
+  corrigeLaCuota,
   cuotaDelPeriodo,
   esCadaPlanilla,
   esMontoDelPeriodo,
@@ -45,7 +47,7 @@ import { claveExportada, type CeldasExportadas } from "./celdas-exportadas";
 import type { ColumnaCsv, ColumnaLeida, FilaPrevisualizada, Incidencia, TipoSugerido, TotalColumna } from "./tipos";
 
 /** Tope por celda: ataja el tecleo que multiplica por mil. */
-const MONTO_MAXIMO = 5_000_000;
+export const MONTO_MAXIMO = 5_000_000;
 
 /** Marca de las filas de un lote de montos del período: comparten el tipo DEDUCCIONES con la importación por filas. */
 export const CLASE_MONTO_PERIODO = "MONTO_PERIODO";
@@ -180,19 +182,28 @@ function esperadasTipos(tipos: readonly TipoColumna[]): ColumnaEsperada[] {
 
 /** Lo que hay hoy de un tipo para un empleado en el período. */
 export interface EstadoCelda {
-  /** El monto del período de ESTAS fechas, si ya se importó. */
-  novedad: { id: string; monto: Money } | null;
+  /**
+   * El monto del período de ESTAS fechas, si ya se importó o se corrigió. `enLugarDeCuota`:
+   * no se suma a la cuota del préstamo, la reemplaza (`corrigeLaCuota`). `corregido`: lo
+   * puso alguien en «Corregir a un empleado», no un archivo.
+   */
+  novedad: { id: string; monto: Money; enLugarDeCuota?: boolean; corregido?: boolean } | null;
   /** Deducciones de cada planilla del tipo. Un monto del período las reemplaza. */
   cadaPlanilla: Money;
   /** Lo que el archivo no cambia: cuotas de préstamos y descuentos a plazo, o el monto de otro período que también cae en este. */
   otros: Money;
+  /** Lo que tocaría cobrar de cuotas en el período. Va dentro de `otros`, salvo que la cuota esté corregida. */
+  cuotas?: Money;
 }
 
 const VACIO: EstadoCelda = { novedad: null, cadaPlanilla: CERO, otros: CERO };
 
 /** Lo que dirá la celda: lo que se descuenta del tipo en el período. */
 export function totalDeCelda(e: EstadoCelda): Money {
-  return (e.novedad ? e.novedad.monto : e.cadaPlanilla).plus(e.otros);
+  if (!e.novedad) return e.cadaPlanilla.plus(e.otros);
+  // En lugar de la cuota: si el préstamo ya se terminó de pagar, no hay qué reemplazar.
+  const delPeriodo = e.novedad.enLugarDeCuota ? minimo(e.novedad.monto, e.cuotas ?? CERO) : e.novedad.monto;
+  return delPeriodo.plus(e.otros);
 }
 
 export interface DeduccionParaEstado {
@@ -218,7 +229,11 @@ export function estadosDelPeriodo(deducciones: readonly DeduccionParaEstado[], p
     const e = estados.get(clave) ?? { ...VACIO, reemplazadaPorOtro: false };
     if (esMontoDelPeriodo(d)) {
       if (dia(d.fechaInicio) === periodo.desde && d.fechaFin && fines.includes(dia(d.fechaFin)) && !e.novedad) {
-        e.novedad = { id: d.id, monto: money(d.monto) };
+        e.novedad = {
+          id: d.id, monto: money(d.monto),
+          ...(corrigeLaCuota(d) ? { enLugarDeCuota: true } : {}),
+          ...((d.observacion ?? "").includes(CORREGIDO) ? { corregido: true } : {}),
+        };
       } else {
         // El de otro período que también cae aquí (uno mensual en una quincena): lo
         // cobra la planilla y reemplaza igual a la de cada planilla.
@@ -228,13 +243,16 @@ export function estadosDelPeriodo(deducciones: readonly DeduccionParaEstado[], p
     } else if (esCadaPlanilla(d)) {
       e.cadaPlanilla = e.cadaPlanilla.plus(money(d.monto));
     } else {
-      e.otros = e.otros.plus(cuotaDelPeriodo(d));
+      e.cuotas = (e.cuotas ?? CERO).plus(cuotaDelPeriodo(d));
     }
     estados.set(clave, e);
   }
   const salida = new Map<string, EstadoCelda>();
   for (const [clave, { reemplazadaPorOtro, ...e }] of estados) {
-    salida.set(clave, reemplazadaPorOtro && !e.novedad ? { ...e, cadaPlanilla: CERO } : e);
+    if (reemplazadaPorOtro && !e.novedad) e.cadaPlanilla = CERO;
+    // Las cuotas siguen su curso, salvo que lo del período vaya en su lugar.
+    if (e.cuotas && !e.novedad?.enLugarDeCuota) e.otros = e.otros.plus(e.cuotas);
+    salida.set(clave, e);
   }
   return salida;
 }
@@ -267,7 +285,10 @@ export function cargarDeduccionesDelPeriodo(
 export type Decision =
   | { accion: "IGUAL" }
   | { accion: "ERROR"; mensaje: string }
-  | { accion: "PONER" | "QUITAR"; monto: Money; antes: Money; despues: Money };
+  | { accion: "PONER" | "QUITAR"; monto: Money; antes: Money; despues: Money; enLugarDeCuota?: boolean };
+
+/** Dónde se cobra menos que la cuota, o nada: un archivo no lo hace. */
+const PARA_CORREGIR_LA_CUOTA = "Para cobrar menos, o no cobrarla en este período, corríjala en Deducciones → Corregir a un empleado.";
 
 /**
  * Qué hacer con el valor nuevo de una celda.
@@ -275,16 +296,28 @@ export type Decision =
  * PONER deja un monto del período igual a lo nuevo menos lo que el archivo no cambia
  * (puede ser cero: así se deja de cobrar este período una deducción de cada planilla).
  * QUITAR borra el monto del período cuando lo nuevo vuelve a ser lo de siempre.
+ *
+ * Con `corregirCuotas` (la pantalla de corrección, no un archivo), un valor menor que la
+ * cuota del préstamo la reemplaza en el período; desde la cuota en adelante se vuelve a
+ * cobrar completa, y lo que pase de ella es un monto del período como cualquier otro.
  */
-export function decidirCelda(estado: EstadoCelda | undefined, nuevo: Money): Decision {
+export function decidirCelda(estado: EstadoCelda | undefined, nuevo: Money, { corregirCuotas = false }: { corregirCuotas?: boolean } = {}): Decision {
   const e = estado ?? VACIO;
   const antes = totalDeCelda(e);
   if (nuevo.equals(antes)) return { accion: "IGUAL" };
-  const objetivo = nuevo.minus(e.otros);
+  const cuotas = e.cuotas ?? CERO;
+  /** Lo de otro período que también cae en este: no lo cambia nadie desde aquí. */
+  const deOtroPeriodo = e.novedad?.enLugarDeCuota ? e.otros : e.otros.minus(cuotas);
+  const delPeriodo = nuevo.minus(deOtroPeriodo);
+  if (corregirCuotas && delPeriodo.isNegative()) {
+    return { accion: "ERROR", mensaje: `Este tipo ya lleva ${lempiras(deOtroPeriodo)} de un monto escrito para otras fechas que también cae en este período: no puede ser menor. Corríjalo en el período de esas fechas.` };
+  }
+  const objetivo = delPeriodo.minus(cuotas);
   if (objetivo.isNegative()) {
+    if (corregirCuotas) return { accion: "PONER", monto: delPeriodo, antes, despues: nuevo, enLugarDeCuota: true };
     return {
       accion: "ERROR",
-      mensaje: `Este tipo ya lleva ${lempiras(e.otros)} en cuotas de préstamo o descuentos a plazo, que siguen su curso: el monto del período no puede ser menor. Para no cobrar una cuota, cámbiela en la deducción.`,
+      mensaje: `Este tipo ya lleva ${lempiras(deOtroPeriodo.plus(cuotas))} en cuotas de préstamo o descuentos a plazo, que siguen su curso: el monto del período no puede ser menor. ${PARA_CORREGIR_LA_CUOTA}`,
     };
   }
   if (e.novedad && objetivo.equals(e.cadaPlanilla)) return { accion: "QUITAR", monto: CERO, antes, despues: nuevo };
@@ -490,6 +523,8 @@ export interface ContextoMontos {
    * (CSV, archivo hecho a mano o descargado antes), una celda vacía no cambia nada.
    */
   exportado?: CeldasExportadas | null;
+  /** Empleados con días u horas extra de este período escritos en «Corregir a un empleado». */
+  registrosCorregidos?: ReadonlySet<string>;
 }
 
 /** Una base del RAP que cambia: lo que se escribe al confirmar. */
@@ -517,6 +552,8 @@ export interface OperacionMonto {
   antes: string;
   despues: string;
   referencia: string;
+  /** Lo del período va en lugar de la cuota del préstamo, no encima (sólo al corregir a mano). */
+  enLugarDeCuota?: boolean;
 }
 
 export interface ResultadoMontos {
@@ -759,6 +796,8 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
   const exportado = ctx.exportado ?? null;
   /** Archivo sin la hoja oculta: celdas vacías que en el sistema tienen monto (no se tocan, pero se avisa). */
   const vaciasConMonto = { cuantas: 0, ejemplos: [] as string[] };
+  /** Lo que se corrigió a mano en el sistema y este archivo cambia. */
+  const corregidosAMano: string[] = [];
   const revisarVacias = (emp: EmpleadoMatriz, celdas: readonly string[]) => {
     if (exportado) return;
     for (const t of columnasTipo) {
@@ -877,6 +916,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
               linea, accion: tipoCambio, referencia,
               cambios: [nota, d.accion === "QUITAR" || noTrabajados <= 0 ? "se le paga el período completo" : `se descuentan ${textoDias(noTrabajados)} a salario diario`],
             });
+            if (ctx.registrosCorregidos?.has(emp.id)) corregidosAMano.push(`${emp.codigo}, días trabajados: ${textoDias(d.antes)} → ${textoDias(d.despues)}`);
             r.operaciones.push({
               clase: CLASE_DIAS_TRABAJADOS, linea, accion: d.accion, empleadoId: emp.id,
               dias: d.accion === "PONER" ? d.valor.toFixed(2) : null, antes: String(d.antes), despues: String(d.despues), referencia,
@@ -915,6 +955,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
           if (tipoCambio === "CREAR") r.nuevos++;
           else r.cambian++;
           r.previsualizacion.push({ linea, accion: tipoCambio, referencia, cambios: notas });
+          if (ctx.registrosCorregidos?.has(emp.id)) corregidosAMano.push(`${emp.codigo}, horas extra: ${notas.join("; ")}`);
           r.operaciones.push({ clase: CLASE_HORAS_EXTRA, linea, accion: "PONER", empleadoId: emp.id, horas, antes: notas.map((n) => n.split(" → ")[0]).join("; "), despues: notas.join("; "), referencia });
           // Lo que quedará en el período: más de 4 horas extra por día no cabe en la jornada legal.
           const queda = (c: ClaveRecargo) => (c in horas ? (horas[c] === null ? deMarcajes[c] : Number(horas[c])) : fijada?.[c] ?? deMarcajes[c]);
@@ -943,7 +984,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       if (decision.accion === "ERROR") {
         const cuotas = ctx.estados.get(`${emp.id}|${t.id}`)?.otros ?? CERO;
         error(seBorro
-          ? `Borró el monto, pero este tipo lleva ${lempiras(cuotas)} en cuotas de préstamo o descuentos a plazo, que siguen su curso: desde aquí no se quitan. Para no cobrar una cuota, cámbiela en la deducción; si no, vuelva a escribir ${lempiras(cuotas)}.`
+          ? `Borró el monto, pero este tipo lleva ${lempiras(cuotas)} en cuotas de préstamo o descuentos a plazo, que siguen su curso: desde un archivo no se quitan. ${PARA_CORREGIR_LA_CUOTA} Si no, vuelva a escribir ${lempiras(cuotas)}.`
           : decision.mensaje, etiquetaTipo(t));
         continue;
       }
@@ -967,6 +1008,10 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       const estado = ctx.estados.get(`${emp.id}|${t.id}`);
       const notas = [`${decision.antes.isZero() ? "—" : lempiras(decision.antes)} → ${decision.despues.isZero() ? "—" : lempiras(decision.despues)}`];
       if (seBorro) notas.push("lo borró en el archivo");
+      if (estado?.novedad?.corregido) {
+        notas.push("se había corregido a mano en el sistema");
+        corregidosAMano.push(`${emp.codigo}, ${nombreTipo(t)}: ${notas[0]}`);
+      }
       if (decision.accion === "PONER" && estado && !estado.cadaPlanilla.isZero()) {
         const fijo = lempiras(estado.cadaPlanilla);
         const deLey = esIsr(t) ? "ISR" : esRap(t) ? "RAP" : null;
@@ -1053,6 +1098,13 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     r.incidencias.push({
       linea: L, columna: c.cabecera, severidad: "AVISO",
       mensaje: `La columna suma ${lempiras(money(c.total))} en las filas de empleados, pero la fila de totales del archivo dice ${lempiras(money(c.delArchivo))} (${diferencia.isNegative() ? "faltan" : "sobran"} ${lempiras(diferencia.abs())}). Revise que no falte ni sobre una fila, o que el total del archivo no esté desactualizado.`,
+    });
+  }
+  if (corregidosAMano.length) {
+    const n = corregidosAMano.length;
+    r.incidencias.push({
+      linea: L, severidad: "AVISO",
+      mensaje: `${n === 1 ? "Un dato se corrigió" : `${n} datos se corrigieron`} a mano en el sistema (Corregir a un empleado) y este archivo ${n === 1 ? "lo cambia" : "los cambia"}: ${corregidosAMano.slice(0, 5).join("; ")}${n > 5 ? "; …" : ""}. Si el archivo es de antes de la corrección, descárguelo de nuevo o arréglelo antes de importarlo.`,
     });
   }
   r.vaciasConMonto = vaciasConMonto.cuantas;
@@ -1189,15 +1241,20 @@ export async function cargarContexto(db: PrismaClient, periodo: PeriodoPlanilla,
   }
 
   const ids = empleados.map((e) => e.id);
-  const [deducciones, planillas, baseRap, horas, diasFijados] = await Promise.all([
+  const [deducciones, planillas, baseRap, horas, diasFijados, corregidos] = await Promise.all([
     cargarDeduccionesDelPeriodo(db, ids, tipos.map((t) => t.id), periodo),
     cargarPlanillasDelPeriodo(db, ids, periodo),
     cargarContextoBaseRap(db, ids, periodo),
     cargarHorasDelPeriodo(db, ids, periodo),
     cargarDiasFijados(db, ids, periodo.desde, periodo.hasta),
+    db.horasExtraPeriodo.findMany({
+      where: { origen: ORIGEN_CORREGIDO, fechaInicio: fecha(periodo.desde), fechaFin: { in: finesEquivalentes(periodo.desde, periodo.hasta).map(fecha) } },
+      select: { empleadoId: true },
+    }),
   ]);
+  const registrosCorregidos = new Set(corregidos.map((c) => c.empleadoId));
   const dias: DiasDelPeriodo = { fijados: diasFijados, porOmision: new Map(empleados.map((e) => [e.id, diasPorOmision(e, periodo)])) };
-  return { periodo, tipos, equivalencias, noImportables, empleados: mapa, estados: estadosDelPeriodo(deducciones, periodo), planillas, baseRap, horas, dias };
+  return { periodo, tipos, equivalencias, noImportables, empleados: mapa, estados: estadosDelPeriodo(deducciones, periodo), planillas, baseRap, horas, dias, registrosCorregidos };
 }
 
 // ─── COLUMNAS RECORDADAS ─────────────────────────────────────────────────────
@@ -1276,8 +1333,26 @@ export async function cargarPlanillasDelPeriodo(
 
 // ─── APLICACIÓN ──────────────────────────────────────────────────────────────
 
-export function observacionMontoPeriodo(periodo: Pick<PeriodoPlanilla, "desde" | "hasta">): string {
-  return `${MARCA_MONTO_PERIODO} ${rangoPeriodo(periodo.desde, periodo.hasta)} (importado)`;
+/** Así se distingue en la observación lo que se puso a mano de lo que trajo un archivo. */
+const CORREGIDO = "(corregido)";
+
+export function observacionMontoPeriodo(
+  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">,
+  { corregido = false, enLugarDeCuota = false }: { corregido?: boolean; enLugarDeCuota?: boolean } = {},
+): string {
+  return `${MARCA_MONTO_PERIODO} ${rangoPeriodo(periodo.desde, periodo.hasta)} ${corregido ? CORREGIDO : "(importado)"}${enLugarDeCuota ? `, ${MARCA_EN_LUGAR_DE_CUOTA}` : ""}`;
+}
+
+/** De dónde vienen los cambios: un archivo (por omisión) o «Corregir a un empleado». */
+export interface OpcionesAplicar {
+  corregido?: boolean;
+}
+
+/** Nada se escribe si, mientras se revisaba, la planilla de alguno quedó aprobada o pagada. */
+async function exigirAbierta(tx: Prisma.TransactionClient, empleadoIds: readonly string[], periodo: Pick<PeriodoPlanilla, "desde" | "hasta">, o: OpcionesAplicar): Promise<void> {
+  const planillas = await cargarPlanillasDelPeriodo(tx, empleadoIds, periodo);
+  const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
+  if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de este período quedó ${ESTADO_PLANILLA[cerrada.estado]}. ${o.corregido ? "No se guardó nada." : "Vuelva a subir el archivo."}`);
 }
 
 export interface ResultadoAplicacionMontos {
@@ -1295,12 +1370,11 @@ export interface ResultadoAplicacionMontos {
 export async function aplicarMontos(
   tx: Prisma.TransactionClient,
   operaciones: readonly OperacionMonto[],
-  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">
+  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">,
+  opciones: OpcionesAplicar = {}
 ): Promise<ResultadoAplicacionMontos> {
   const empleadoIds = [...new Set(operaciones.map((o) => o.empleadoId))];
-  const planillas = await cargarPlanillasDelPeriodo(tx, empleadoIds, periodo);
-  const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
-  if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de este período quedó ${ESTADO_PLANILLA[cerrada.estado]}. Vuelva a subir el archivo.`);
+  await exigirAbierta(tx, empleadoIds, periodo, opciones);
 
   const existentes = await tx.deduccionEmpleado.findMany({
     where: {
@@ -1317,8 +1391,9 @@ export async function aplicarMontos(
   const porClave = new Map(existentes.map((d) => [`${d.empleadoId}|${d.tipoDeduccionId}`, d.id]));
 
   const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
-  const observacion = observacionMontoPeriodo(periodo);
   for (const o of operaciones) {
+    // También al actualizar: un archivo que cambia lo corregido a mano deja de decir «corregido».
+    const observacion = observacionMontoPeriodo(periodo, { corregido: opciones.corregido, enLugarDeCuota: o.enLugarDeCuota });
     const id = porClave.get(`${o.empleadoId}|${o.tipoDeduccionId}`);
     if (o.accion === "QUITAR") {
       if (!id) continue;
@@ -1326,7 +1401,7 @@ export async function aplicarMontos(
       r.quitados++;
       r.ids.push(id);
     } else if (id) {
-      await tx.deduccionEmpleado.update({ where: { id }, data: { monto: o.monto } });
+      await tx.deduccionEmpleado.update({ where: { id }, data: { monto: o.monto, observacion } });
       r.actualizados++;
       r.ids.push(id);
     } else {
@@ -1402,6 +1477,9 @@ const buscarRegistro = (tx: Prisma.TransactionClient, empleadoId: string, period
     select: { id: true, diurnas: true, mixtas: true, nocturnas: true, feriado: true, diasTrabajados: true },
   });
 
+/** El `origen` de las horas y los días escritos a mano en «Corregir a un empleado». */
+const ORIGEN_CORREGIDO = "MANUAL";
+
 /** Corrige el registro que ya hay o crea el del período. Dos importaciones a la vez no lo duplican. */
 async function escribirRegistro(
   tx: Prisma.TransactionClient,
@@ -1409,8 +1487,9 @@ async function escribirRegistro(
   empleadoId: string,
   periodo: Pick<PeriodoPlanilla, "desde" | "hasta">,
   valores: Partial<Record<ClaveRecargo | "diasTrabajados", string | null>>,
+  opciones: OpcionesAplicar,
 ): Promise<{ id: string }> {
-  const datos = { ...valores, origen: "IMPORTACION" };
+  const datos = { ...valores, origen: opciones.corregido ? ORIGEN_CORREGIDO : "IMPORTACION" };
   if (existe) return tx.horasExtraPeriodo.update({ where: { id: existe.id }, data: datos, select: { id: true } });
   const claves = { empleadoId, fechaInicio: fecha(periodo.desde), fechaFin: fecha(periodo.hasta) };
   return tx.horasExtraPeriodo.upsert({ where: { empleadoId_fechaInicio_fechaFin: claves }, update: datos, create: { ...claves, ...datos }, select: { id: true } });
@@ -1423,11 +1502,10 @@ async function escribirRegistro(
 export async function aplicarHorasExtra(
   tx: Prisma.TransactionClient,
   operaciones: readonly OperacionHorasExtra[],
-  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">
+  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">,
+  opciones: OpcionesAplicar = {}
 ): Promise<ResultadoAplicacionMontos> {
-  const planillas = await cargarPlanillasDelPeriodo(tx, operaciones.map((o) => o.empleadoId), periodo);
-  const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
-  if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de este período quedó ${ESTADO_PLANILLA[cerrada.estado]}. Vuelva a subir el archivo.`);
+  await exigirAbierta(tx, operaciones.map((o) => o.empleadoId), periodo, opciones);
 
   const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
   for (const o of operaciones) {
@@ -1446,7 +1524,7 @@ export async function aplicarHorasExtra(
       }
       continue;
     }
-    const fila = await escribirRegistro(tx, existe, o.empleadoId, periodo, valores);
+    const fila = await escribirRegistro(tx, existe, o.empleadoId, periodo, valores, opciones);
     if (existe) r.actualizados++;
     else r.creados++;
     r.ids.push(fila.id);
@@ -1461,11 +1539,10 @@ export async function aplicarHorasExtra(
 export async function aplicarDiasTrabajados(
   tx: Prisma.TransactionClient,
   operaciones: readonly OperacionDiasTrabajados[],
-  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">
+  periodo: Pick<PeriodoPlanilla, "desde" | "hasta">,
+  opciones: OpcionesAplicar = {}
 ): Promise<ResultadoAplicacionMontos> {
-  const planillas = await cargarPlanillasDelPeriodo(tx, operaciones.map((o) => o.empleadoId), periodo);
-  const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
-  if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de este período quedó ${ESTADO_PLANILLA[cerrada.estado]}. Vuelva a subir el archivo.`);
+  await exigirAbierta(tx, operaciones.map((o) => o.empleadoId), periodo, opciones);
 
   const r: ResultadoAplicacionMontos = { creados: 0, actualizados: 0, quitados: 0, ids: [] };
   for (const o of operaciones) {
@@ -1479,7 +1556,7 @@ export async function aplicarDiasTrabajados(
       r.ids.push(existe.id);
       continue;
     }
-    const fila = await escribirRegistro(tx, existe, o.empleadoId, periodo, { diasTrabajados: o.dias });
+    const fila = await escribirRegistro(tx, existe, o.empleadoId, periodo, { diasTrabajados: o.dias }, opciones);
     if (existe?.diasTrabajados != null) r.actualizados++;
     else r.creados++;
     r.ids.push(fila.id);

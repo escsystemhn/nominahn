@@ -71,7 +71,7 @@ export async function buscarDatosDePrueba(db: Db, desde: Date): Promise<DatosDeP
       select: { empleadoId: true, fechaInicio: true, fechaFin: true },
     }),
     db.baseRapMes.count({ where: { createdAt: { gte: desde }, origen: "IMPORTACION" } }),
-    db.horasExtraPeriodo.count({ where: { createdAt: { gte: desde }, origen: "IMPORTACION" } }),
+    db.horasExtraPeriodo.count({ where: { createdAt: { gte: desde } } }),
     db.deduccionEmpleado.count({ where: { createdAt: { lt: desde }, updatedAt: { gte: desde }, observacion: { startsWith: MARCA_MONTO_PERIODO } } }),
   ]);
 
@@ -149,7 +149,7 @@ export async function limpiarDatosDePrueba(
     r.montos = borrados.count;
     r.montosEnUso = await tx.deduccionEmpleado.count({ where: delPeriodo });
     r.basesRap = (await tx.baseRapMes.deleteMany({ where: { createdAt: { gte: opciones.desde }, origen: "IMPORTACION" } })).count;
-    r.horasExtra = (await tx.horasExtraPeriodo.deleteMany({ where: { createdAt: { gte: opciones.desde }, origen: "IMPORTACION" } })).count;
+    r.horasExtra = (await tx.horasExtraPeriodo.deleteMany({ where: { createdAt: { gte: opciones.desde } } })).count;
   }
   return r;
 }

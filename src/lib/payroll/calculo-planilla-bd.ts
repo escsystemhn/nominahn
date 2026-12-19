@@ -611,6 +611,30 @@ export async function escribirLineas(tx: Prisma.TransactionClient, planillaId: s
   await tx.planilla.update({ where: { id: planillaId }, data: c.totales });
 }
 
+export interface RecalculoBorrador {
+  anterior: { totalBruto: Prisma.Decimal; totalDeducciones: Prisma.Decimal; totalNeto: Prisma.Decimal; totalEmpleador: Prisma.Decimal };
+  calculo: CalculoPlanilla;
+}
+
+/**
+ * Vuelve a calcular un borrador con los datos de hoy y reemplaza sus líneas. Lo usan
+ * «Recalcular» y «Corregir a un empleado»: es el mismo recálculo, de toda la planilla.
+ */
+export async function recalcularBorrador(id: string): Promise<({ ok: true } & RecalculoBorrador) | { ok: false; status: number; cuerpo: { error: string } & Record<string, unknown> }> {
+  const planilla = await prisma.planilla.findUnique({ where: { id } });
+  if (!planilla) return { ok: false, status: 404, cuerpo: { error: "No encontrado" } };
+  if (planilla.estado !== "BORRADOR") return { ok: false, status: 409, cuerpo: { error: "Sólo se recalcula una planilla en borrador." } };
+  // La de comisiones no se calcula: sus montos vienen de la plantilla. Se corrige importándola de nuevo.
+  if (planilla.clase === "COMISIONES") {
+    return { ok: false, status: 409, cuerpo: { error: "La planilla de comisiones no se recalcula: corrija la plantilla y vuelva a importarla." } };
+  }
+  const calculo = await calcularLineas(planilla);
+  if (!calculo.ok) return calculo;
+  await prisma.$transaction((tx) => escribirLineas(tx, id, calculo), { timeout: 30000 });
+  const { totalBruto, totalDeducciones, totalNeto, totalEmpleador } = planilla;
+  return { ok: true, anterior: { totalBruto, totalDeducciones, totalNeto, totalEmpleador }, calculo };
+}
+
 /**
  * Cobra lo que esta planilla descuenta: amortiza las deducciones a plazo y marca los
  * bonos como aplicados. Cada cobro deja una fila en `AmortizacionPlanilla`, que es lo

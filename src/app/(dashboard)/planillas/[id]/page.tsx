@@ -14,6 +14,7 @@ import { textoAntiguedad } from "@/lib/empleados/antiguedad";
 import { COOKIE_VISTA_PLANILLA, comparadorPlanilla, describirOrden, leerVista, type FilaOrdenable } from "@/lib/payroll/vista-planilla";
 import VistaPlanillaControles from "@/components/payroll/VistaPlanillaControles";
 import OrdenDeducciones from "@/components/payroll/OrdenDeducciones";
+import { BotonCorregir } from "@/components/payroll/CorregirEmpleado";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import PlanillaActions from "@/components/payroll/PlanillaActions";
 import { BotonComprobantes } from "@/components/payroll/ComprobantesLote";
@@ -109,6 +110,9 @@ export default async function DetallePlanillaPage({
   // La de comisiones no: la revisión compara salarios, IHSS y RAP con la planilla anterior.
   const enRevision = !parcial && !deComisiones && (planilla.estado === "BORRADOR" || planilla.estado === "CALCULADA");
   const { revision, anterior } = enRevision ? await cargarRevision(prisma, planilla) : { revision: null, anterior: null };
+  // Corregir a una sola persona sin volver a subir la plantilla (pedido de Edbin, 2026-12-19): en
+  // borrador, porque es lo único que se recalcula.
+  const puedeCorregir = planilla.estado === "BORRADOR" && !parcial && !deComisiones && puede(usuario, "deducciones.corregir");
   // Con el ISR en manual, quien revisa debe saber que la planilla no lo calcula.
   const isrManual = enRevision && (await isrEsManual(prisma));
   // Igual con la retención del RAP en manual.
@@ -420,7 +424,7 @@ export default async function DetallePlanillaPage({
             Todavía no se ha cobrado ninguna cuota ni se ha marcado ningún bono, y los empleados no ven su comprobante.
             Revise la conciliación, las líneas y los{" "}
             <Link href={`/reportes?reporte=planilla-detallada&planillaId=${planilla.id}`} className="font-medium underline underline-offset-2">reportes</Link>.
-            Si corrige horas, deducciones o salarios, use Recalcular. Cuando esté correcta, Confirmar planilla.
+            Si corrige horas, deducciones o salarios, use Recalcular. {puedeCorregir && "Para cambiar lo de una sola persona, pulse «Corregir» junto a su nombre. "}Cuando esté correcta, Confirmar planilla.
           </p>
         </div>
       )}
@@ -546,7 +550,10 @@ export default async function DetallePlanillaPage({
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
           <VistaPlanillaControles vista={vista} conHorasExtra={pagaHorasExtra} />
-          {puede(usuario, "deducciones.configurar") && <OrdenDeducciones enPlanilla={tipos} />}
+          <div className="flex flex-wrap items-center gap-2">
+            {puedeCorregir && totalLineas > 0 && <BotonCorregir planillaId={planilla.id} />}
+            {puede(usuario, "deducciones.configurar") && <OrdenDeducciones enPlanilla={tipos} />}
+          </div>
         </div>
         <p className="text-xs text-gray-500" data-orden-planilla>
           En cada departamento, {describirOrden(vista)}. Montos en lempiras.
@@ -622,10 +629,17 @@ export default async function DetallePlanillaPage({
                 }
                 const d = e.item;
                 return (
-                <tr key={d.id} data-linea>
+                // Por la persona y no por la línea: recalcular crea líneas nuevas, y con su id se cerraría la ventana «Corregir».
+                <tr key={d.empleadoId} data-linea>
                   <td className="col-fija py-2 pr-4" style={sangriaLinea(e.nivel)}>
                     {/* El nombre en una línea; debajo, el código y desde cuándo está: es lo que ordena la lista. */}
-                    <div className="text-[13px] font-medium text-gray-900 sm:whitespace-nowrap">{nombres.get(d.id)}</div>
+                    <div className="flex items-baseline justify-between gap-3 text-[13px] font-medium text-gray-900 sm:whitespace-nowrap">
+                      {nombres.get(d.id)}
+                      {puedeCorregir && (
+                        <BotonCorregir planillaId={planilla.id} empleado={{ id: d.empleadoId, nombre: nombres.get(d.id)! }}
+                          className="-my-1 py-1 text-xs font-medium text-blue-700 hover:underline" />
+                      )}
+                    </div>
                     <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-gray-500 sm:flex-nowrap sm:whitespace-nowrap">
                       <span className="font-mono">{d.empleado.codigo}</span>
                       <span>Ingreso {formatDate(d.empleado.fechaIngreso)}, {textoAntiguedad(d.empleado.fechaIngreso, planilla.fechaFin)}</span>

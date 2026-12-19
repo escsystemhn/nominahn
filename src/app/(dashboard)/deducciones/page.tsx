@@ -100,6 +100,7 @@ export default async function DeduccionesPage() {
       puedeExportar={puede(usuario, "deducciones.exportar") && puede(usuario, "empleados.pii")}
       puedeImportar={puede(usuario, "deducciones.importar")}
       puedeAsignar={puede(usuario, "deducciones.asignar")}
+      puedeCorregir={puede(usuario, "deducciones.corregir")}
       puedeConfigurar={puede(usuario, "deducciones.configurar")}
       puedeExportarTipos={puede(usuario, "deducciones.exportar") || puede(usuario, "deducciones.configurar")}
       etiquetaSucursal={etiquetasNiveles(conJerarquia).sucursal}

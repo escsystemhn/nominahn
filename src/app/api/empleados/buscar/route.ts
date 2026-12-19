@@ -80,6 +80,11 @@ const CONTEXTOS: Record<string, Contexto> = {
   "documentos-prueba": { permisos: ["documentos.emitir", "documentos.plantillas"], alcance: true, filtro: () => sinInactivos },
   dotaciones: { permisos: ["talento.dotaciones_gestionar"], alcance: true, filtro: () => activos },
   deducciones: { permisos: ["deducciones.asignar"], alcance: true, filtro: () => estados(ESTADOS_QUE_COBRAN) },
+  // «Corregir a un empleado»: desde una planilla, los que están en ella (aunque ya no cobren).
+  correccion: {
+    permisos: ["deducciones.corregir"], alcance: true,
+    filtro: (p) => (p.get("planillaId") ? { planillasDetalle: { some: { planillaId: p.get("planillaId")! } } } : estados(ESTADOS_QUE_COBRAN)),
+  },
   anticipos: { permisos: ["prestaciones.generar"], alcance: true, filtro: () => estados(ESTADOS_QUE_COBRAN) },
   liquidaciones: {
     permisos: ["prestaciones.generar"], alcance: true,

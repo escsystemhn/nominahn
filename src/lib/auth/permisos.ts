@@ -127,6 +127,15 @@ export const CATALOGO = [
         sensible: true,
       },
       {
+        // Pedido de Edbin (2026-12-19): «con acceso administrador». De entrada sólo el
+        // administrador (comodín); a otro perfil se le concede en Seguridad.
+        codigo: "deducciones.corregir",
+        etiqueta: "Corregir a un empleado",
+        descripcion:
+          "Cambiar o dejar en cero lo que se le descuenta a una persona en un período, incluida la cuota de un préstamo, sus días trabajados y sus horas extra, sin volver a subir la plantilla.",
+        sensible: true,
+      },
+      {
         codigo: "deducciones.exportar",
         etiqueta: "Exportar a CSV",
         descripcion: "Descargar las deducciones vigentes como archivo.",

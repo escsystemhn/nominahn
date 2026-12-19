@@ -212,7 +212,7 @@ export default function BuscadorEmpleado({
         </div>
         <button
           type="button"
-          className="text-sm font-medium text-blue-700 hover:underline"
+          className="-my-1 py-1 text-sm font-medium text-blue-700 hover:underline"
           onClick={() => {
             setAbierto(true);
             setTimeout(() => entrada.current?.focus(), 0);

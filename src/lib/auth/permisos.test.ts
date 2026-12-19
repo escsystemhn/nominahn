@@ -230,6 +230,14 @@ describe("PERMISOS_POR_ROL — compatibilidad con el reparto anterior", () => {
     }
   });
 
+  // Edbin (2026-12-19): «con acceso administrador». A los demás se les concede con un perfil.
+  it("corregir a un empleado es del administrador", () => {
+    expect(tienePermiso(PERMISOS_POR_ROL.SUPER_ADMIN, "deducciones.corregir")).toBe(true);
+    for (const rol of ["ADMIN_RRHH", "CONTADOR", "GERENTE", "SUPERVISOR", "AUDITOR", "EMPLEADO"] as const) {
+      expect(tienePermiso(PERMISOS_POR_ROL[rol], "deducciones.corregir"), rol).toBe(false);
+    }
+  });
+
   it("EMPLEADO no recibe ningún permiso del catálogo", () => {
     expect(PERMISOS_POR_ROL.EMPLEADO).toHaveLength(0);
   });

@@ -46,6 +46,18 @@ export function esMontoDelPeriodo(d: { observacion: string | null; fechaFin: Dat
   return d.fechaFin !== null && (d.observacion ?? "").startsWith(MARCA_MONTO_PERIODO);
 }
 
+/**
+ * Va en la observación de un monto del período que corrige la CUOTA de un préstamo (o de un
+ * descuento a plazo): «Corregir a un empleado», 2026-12-19. Sin ella, lo del período se
+ * suma a la cuota; con ella, se cobra eso en lugar de la cuota y sólo eso baja del saldo.
+ * Con cero, la cuota no se cobra en el período y sigue pendiente.
+ */
+export const MARCA_EN_LUGAR_DE_CUOTA = "en lugar de la cuota";
+
+export function corrigeLaCuota(d: { observacion: string | null; fechaFin: Date | string | null }): boolean {
+  return esMontoDelPeriodo(d) && (d.observacion ?? "").includes(MARCA_EN_LUGAR_DE_CUOTA);
+}
+
 /** Se cobra en cada planilla, sin saldo ni plazo (cuota sindical, seguro, cooperativa fija). */
 export function esCadaPlanilla(d: { saldo: unknown; cuotasMeses: number | null }): boolean {
   return d.saldo === null && d.cuotasMeses === null;
@@ -55,18 +67,36 @@ export function esCadaPlanilla(d: { saldo: unknown; cuotasMeses: number | null }
  * En un período con monto del período de un tipo, las deducciones de CADA PLANILLA de
  * ese mismo tipo no se cobran: el monto importado las reemplaza sólo en ese período, y
  * en el siguiente vuelven solas. Las de saldo o cuotas (préstamos) siguen su curso: no
- * cobrarlas alargaría la deuda sin que nadie lo decidiera.
+ * cobrarlas alargaría la deuda sin que nadie lo decidiera. Salvo que alguien lo haya
+ * decidido (`corrigeLaCuota`): entonces se cobra lo corregido, de la primera cuota a la
+ * última, y cada préstamo baja sólo lo que se le cobró.
  */
 export function conMontosDelPeriodo<T extends {
   tipoDeduccionId: string;
   observacion: string | null;
   fechaFin: Date | string | null;
-  saldo: unknown;
+  monto: MoneyInput;
+  saldo: MoneyInput | null;
   cuotasMeses: number | null;
+  cuotasPagadas: number;
 }>(deducciones: readonly T[]): T[] {
-  const reemplazados = new Set(deducciones.filter(esMontoDelPeriodo).map((d) => d.tipoDeduccionId));
-  if (reemplazados.size === 0) return [...deducciones];
-  return deducciones.filter((d) => esMontoDelPeriodo(d) || !(reemplazados.has(d.tipoDeduccionId) && esCadaPlanilla(d)));
+  const delPeriodo = deducciones.filter(esMontoDelPeriodo);
+  if (delPeriodo.length === 0) return [...deducciones];
+  const reemplazados = new Set(delPeriodo.map((d) => d.tipoDeduccionId));
+  /** Por tipo, lo corregido que falta repartir entre sus cuotas. */
+  const porCuotas = new Map<string, Money>();
+  for (const d of delPeriodo) {
+    if (corrigeLaCuota(d)) porCuotas.set(d.tipoDeduccionId, (porCuotas.get(d.tipoDeduccionId) ?? CERO).plus(money(d.monto)));
+  }
+  return deducciones.flatMap((d): T[] => {
+    if (esMontoDelPeriodo(d)) return corrigeLaCuota(d) ? [] : [d];
+    if (esCadaPlanilla(d)) return reemplazados.has(d.tipoDeduccionId) ? [] : [d];
+    const queda = porCuotas.get(d.tipoDeduccionId);
+    if (queda === undefined) return [d];
+    const cobra = minimo(cuotaDelPeriodo(d), queda);
+    porCuotas.set(d.tipoDeduccionId, queda.minus(cobra));
+    return cobra.lessThanOrEqualTo(0) ? [] : [{ ...d, monto: cobra }];
+  });
 }
 
 /** Una deducción ya filtrada por vigencia de fechas por la capa de datos. */

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { formatCurrency } from "@/lib/utils";
 import BarraDatos from "@/components/importacion/BarraDatos";
 import AsignarVarios from "@/components/payroll/AsignarVarios";
+import { BotonCorregir } from "@/components/payroll/CorregirEmpleado";
 import CampoEmpleado, { type EmpleadoBuscado } from "@/components/employees/CampoEmpleado";
 import TipoDeduccionModal, { type TipoEditable } from "@/components/payroll/TipoDeduccionModal";
 import type { TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
@@ -53,6 +54,8 @@ interface Props {
   puedeExportar: boolean;
   puedeImportar: boolean;
   puedeAsignar: boolean;
+  /** Corregir lo de una persona en un período (`deducciones.corregir`, de entrada sólo el administrador). */
+  puedeCorregir: boolean;
   /** Crear y editar tipos (`deducciones.configurar`). */
   puedeConfigurar: boolean;
   /** Bajar el catálogo de tipos en archivo. */
@@ -84,6 +87,7 @@ export default function DeduccionesClient({
   puedeExportar,
   puedeImportar,
   puedeAsignar: permiteAsignar,
+  puedeCorregir,
   puedeConfigurar,
   puedeExportarTipos,
   etiquetaSucursal,
@@ -175,6 +179,7 @@ export default function DeduccionesClient({
               tituloImportacion="Importar deducciones de empleados"
               ayudaImportacion="Cada fila asigna una deducción a un empleado, identificada por el código del empleado, el código del tipo de deducción y la fecha de inicio. Reimportar el mismo archivo actualiza esas mismas deducciones en vez de duplicar el descuento. Las deducciones legales (IHSS, RAP, INFOP) las calcula la planilla y no se asignan por aquí."
             />
+            {puedeCorregir && <BotonCorregir />}
             {permiteAsignar && (
               <>
                 <button onClick={() => setModalEmp(true)} className="btn btn-secondary">
