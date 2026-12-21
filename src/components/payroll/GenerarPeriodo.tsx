@@ -12,6 +12,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import AvisoFueraDePlanilla, { type FueraDePlanilla } from "@/components/payroll/AvisoFueraDePlanilla";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
 import { ListaProceso, PieProceso, VentanaLote, resumenProceso, useProcesoLote, type Paso, type Resultado } from "@/components/payroll/ProcesoLote";
 import { ETIQUETA_TIPO_PLANILLA, esFechaIso, type PeriodoPlanilla, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
@@ -21,7 +22,7 @@ interface Unidad { clave: string; empresaId: string; sucursalId: string; divisio
 interface Datos {
   nombre: string;
   faltan: Unidad[];
-  fuera: Array<{ nombre: string; empleados: number; planillaId: string; estado: string }>;
+  fuera: FueraDePlanilla[];
   generadas: Array<{ id: string; nombre: string; estado: string }>;
 }
 
@@ -127,11 +128,9 @@ function DialogoGenerar({ inicial, fijo, solo, filtro, nombreFiltro, onCerrar }:
                 </div>
               )}
               {datos.fuera.map((f) => (
-                <p key={f.planillaId} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-fuera>
-                  {f.nombre}: {plural(f.empleados, "empleado no está", "empleados no están")} en su planilla de este período (entró o cambió de sucursal después de generarla).
-                  {f.estado === "BORRADOR" ? " Recalcule ese borrador para incluirlo." : ""}{" "}
-                  <a href={`/planillas/${f.planillaId}`} className="font-medium underline">Abrir la planilla</a>
-                </p>
+                <div key={f.planillaId} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900" data-fuera>
+                  <AvisoFueraDePlanilla u={f} frecuencia={frecuencia} verFichas={false} />
+                </div>
               ))}
             </>
           )}

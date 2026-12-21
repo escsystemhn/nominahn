@@ -145,6 +145,11 @@
   .btn-secondary {
     @apply border border-gray-300 bg-white text-gray-800 hover:bg-gray-50;
   }
+  /* La acción que más se usa de un grupo sin ser el paso que sigue (los comprobantes de pago):
+     se distingue de las blancas y no compite con la primaria. */
+  .btn-soft {
+    @apply border border-blue-300 bg-blue-50 text-blue-800 hover:border-blue-400 hover:bg-blue-100;
+  }
   .btn-ghost {
     @apply text-gray-600 hover:bg-gray-100 hover:text-gray-900;
   }

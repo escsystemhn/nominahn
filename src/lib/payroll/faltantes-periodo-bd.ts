@@ -8,7 +8,12 @@
 
 import type { EstadoPlanilla as EstadoPlanillaBd, Prisma, PrismaClient, TipoPlanilla } from "@prisma/client";
 import { filtroEmpleados, type UsuarioConAlcance } from "@/lib/auth/alcance";
+import { hoyHN, nombreCompleto } from "@/lib/utils";
+import { puedeReabrirPagada } from "./adaptacion";
+import { cargarAdaptacion } from "./adaptacion-bd";
 import { filtroPlanillas } from "./alcance-planilla";
+import { diasConDerechoASalario } from "./calculos-hn";
+import { diasDelTipo } from "./dias-trabajados";
 import { filtroCobraEnPeriodo } from "./elegibles";
 import { ESTADOS_OCUPAN_PERIODO } from "./estado-planilla";
 import { unidadesSinPlanilla, type UnidadSinPlanilla } from "./lote-planillas";
@@ -17,8 +22,8 @@ import type { EstadoLista } from "./planillas-por-periodo";
 export interface FaltantesDelPeriodo {
   /** Sin planilla propia: hay que generarla. */
   faltan: UnidadSinPlanilla[];
-  /** Con planilla, pero con personas que no están en ella. */
-  fuera: UnidadSinPlanilla[];
+  /** Con planilla, pero con personas que no están en ella. `reabrible`: pagada, y su mes está en período de adaptación. */
+  fuera: Array<UnidadSinPlanilla & { reabrible: boolean }>;
   /** Las planillas vigentes del período (dentro del alcance de la cuenta). */
   planillas: Array<{ id: string; estado: EstadoLista; empresaId: string; sucursalId: string | null; divisionId: string | null; departamentoId: string | null; sucursal: string | null; division: string | null; departamento: string | null }>;
 }
@@ -41,7 +46,8 @@ export async function faltantesDelPeriodo(
     db.empleado.findMany({
       where: { AND: [{ tipoPlanilla: tipo, fechaIngreso: { lte: hasta }, ...filtroCobraEnPeriodo(desde) }, filtroEmpleados(usuario), opciones.filtroOrg ?? {}] },
       select: {
-        id: true, sucursalId: true,
+        id: true, sucursalId: true, codigo: true, fechaIngreso: true, fechaSalida: true,
+        primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
         sucursal: { select: { nombre: true, empresaId: true } },
         departamento: { select: { divisionId: true, division: { select: { nombre: true } } } },
       },
@@ -74,12 +80,22 @@ export async function faltantesDelPeriodo(
   }));
   const unidades = unidadesSinPlanilla(
     empleados.map((e) => ({
-      id: e.id, empresaId: e.sucursal.empresaId, sucursalId: e.sucursalId, sucursal: e.sucursal.nombre,
+      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e),
+      // La misma cuenta que hace el cálculo, que no deja entrar a nadie con cero días.
+      sinDias: diasConDerechoASalario({ fechaIngreso: e.fechaIngreso, fechaSalida: e.fechaSalida, desde, hasta, diasMes: diasDelTipo(tipo) }) <= 0,
+      empresaId: e.sucursal.empresaId, sucursalId: e.sucursalId, sucursal: e.sucursal.nombre,
       divisionId: e.departamento.divisionId, division: e.departamento.division?.nombre ?? null,
     })),
     enPlanilla,
     lista,
     opciones.conDivisiones,
   );
-  return { faltan: unidades.filter((u) => !u.planilla), fuera: unidades.filter((u) => u.planilla), planillas: lista };
+  const conPlanilla = unidades.filter((u) => u.planilla);
+  const reabrible = conPlanilla.some((u) => u.planilla?.estado === "PAGADA")
+    && puedeReabrirPagada({ estado: "PAGADA", fechaFin: hasta }, await cargarAdaptacion(db), hoyHN()).ok;
+  return {
+    faltan: unidades.filter((u) => !u.planilla),
+    fuera: conPlanilla.map((u) => ({ ...u, reabrible: reabrible && u.planilla?.estado === "PAGADA" })),
+    planillas: lista,
+  };
 }

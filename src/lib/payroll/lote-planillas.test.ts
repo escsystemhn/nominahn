@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   accionesDisponibles,
   motivoOmitida,
   nombresDeUnidades,
   repartirLote,
+  comoIncluir,
   unidadesSinPlanilla,
   unirNombres,
   type EmpleadoDelPeriodo,
@@ -55,7 +58,7 @@ describe("acciones por lote (fase 2, 2026-11-24)", () => {
 
 describe("sucursales sin planilla en un período", () => {
   const emp = (id: string, divisionId: string | null, division: string | null, sucursalId = "g1", sucursal = "Grupo Uno"): EmpleadoDelPeriodo =>
-    ({ id, empresaId: "e1", sucursalId, sucursal, divisionId, division });
+    ({ id, codigo: `E-${id}`, nombre: `Persona ${id}`, sinDias: false, empresaId: "e1", sucursalId, sucursal, divisionId, division });
   const empleados = [
     emp("1", "dN", "Norte"), emp("2", "dN", "Norte"),
     emp("3", "dS", "Sur"), emp("4", "dS", "Sur"),
@@ -76,6 +79,27 @@ describe("sucursales sin planilla en un período", () => {
       ["Grupo Uno", "Sur", 2, null],
     ]);
     expect(u.find((x) => x.nombre === "Sur")).toMatchObject({ empresaId: "e1", sucursalId: "g1", divisionId: "dS" });
+  });
+
+  it("dice quiénes son, por nombre, y a quién no lo incluiría un recálculo", () => {
+    const u = unidadesSinPlanilla([...empleados.slice(1), { ...empleados[0], sinDias: true }], new Set(["3"]), planillas, true);
+    expect(u.find((x) => x.nombre === "Norte")?.personas).toEqual([
+      { id: "1", codigo: "E-1", nombre: "Persona 1", sinDias: true },
+      { id: "2", codigo: "E-2", nombre: "Persona 2", sinDias: false },
+    ]);
+    for (const x of u) expect(x.personas).toHaveLength(x.empleados);
+  });
+
+  it("cómo incluirlo depende de la planilla, y sólo nombra botones que existen en ella", () => {
+    const botones = (t: string) => [...t.matchAll(/«([^»]+)»/g)].map((m) => m[1]);
+    expect(botones(comoIncluir("BORRADOR", 1))).toEqual(["Recalcular"]);
+    expect(botones(comoIncluir("CALCULADA", 1))).toEqual(["Volver a borrador", "Recalcular"]);
+    expect(botones(comoIncluir("APROBADA", 1))).toEqual(["Reabrir planilla", "Volver a borrador", "Recalcular"]);
+    expect(botones(comoIncluir("PAGADA", 1, true))).toEqual(["Reabrir para corregir", "Recalcular"]);
+    expect(botones(comoIncluir("PAGADA", 1))).toEqual([]);
+    expect(comoIncluir("PAGADA", 2)).toContain("Para incluirlos hay que anularla y generarla de nuevo");
+    const acciones = readFileSync(fileURLToPath(new URL("../../components/payroll/PlanillaActions.tsx", import.meta.url)), "utf8");
+    for (const b of ["Recalcular", "Volver a borrador", "Reabrir planilla", "Reabrir para corregir"]) expect(acciones).toMatch(new RegExp(`^\\s*${b}\\s*$`, "m"));
   });
 
   it("sin el nivel División, la unidad es el grupo", () => {

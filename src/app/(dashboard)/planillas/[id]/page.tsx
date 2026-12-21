@@ -18,6 +18,7 @@ import { BotonCorregir } from "@/components/payroll/CorregirEmpleado";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import PlanillaActions from "@/components/payroll/PlanillaActions";
 import { BotonComprobantes } from "@/components/payroll/ComprobantesLote";
+import { IconoImprimir } from "@/components/payroll/IconosPlanilla";
 import ComprobanteAcciones from "@/components/payroll/ComprobanteAcciones";
 import SapEstadoPlanilla from "@/components/payroll/SapEstadoPlanilla";
 import ArchivoBanco from "@/components/payroll/ArchivoBanco";
@@ -532,9 +533,9 @@ export default async function DetallePlanillaPage({
         )}
         {puedeImprimir && (
           <span className="ml-auto flex flex-wrap items-center gap-2">
-            <a href={urlImprimir(separarDeEntrada)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">{separarDeEntrada ? `Imprimir por ${niveles.division.toLowerCase()}` : "Imprimir planilla"}</a>
+            <a href={urlImprimir(separarDeEntrada)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary"><IconoImprimir />{separarDeEntrada ? `Imprimir por ${niveles.division.toLowerCase()}` : "Imprimir planilla"}</a>
             {variasDivisiones && (
-              <a href={urlImprimir(!separarDeEntrada)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">{separarDeEntrada ? "Imprimir todo junto" : `Imprimir cada ${niveles.division.toLowerCase()} en hoja aparte`}</a>
+              <a href={urlImprimir(!separarDeEntrada)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary"><IconoImprimir />{separarDeEntrada ? "Imprimir todo junto" : `Imprimir cada ${niveles.division.toLowerCase()} en hoja aparte`}</a>
             )}
           </span>
         )}

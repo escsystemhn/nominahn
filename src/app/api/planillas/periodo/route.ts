@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
       nombre: nombresFaltan[i], empleados: u.empleados,
       puedeGenerar: alcanceCubreUnidad(g.usuario, { sucursalId: u.sucursalId, departamentoId: null }),
     })),
-    fuera: r.fuera.map((u, i) => ({ nombre: nombresFuera[i], empleados: u.empleados, planillaId: u.planilla!.id, estado: u.planilla!.estado })),
+    fuera: r.fuera.map((u, i) => ({ nombre: nombresFuera[i], empleados: u.empleados, personas: u.personas, planillaId: u.planilla!.id, estado: u.planilla!.estado, reabrible: u.reabrible })),
     generadas: r.planillas
       .map((p) => ({ id: p.id, nombre: nombrePlanilla(p), estado: p.estado }))
       .sort((a, b) => a.nombre.localeCompare(b.nombre, "es")),

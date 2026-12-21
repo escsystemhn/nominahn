@@ -15,6 +15,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { IconoComprobante } from "@/components/payroll/IconosPlanilla";
 import { ListaProceso, VentanaLote, resumenProceso, useProcesoLote, type Paso, type Resultado } from "@/components/payroll/ProcesoLote";
 
 interface PorPlanilla { id: string; nombre: string; estado: string; empleados: number; conCorreo: number }
@@ -159,7 +160,7 @@ export function BotonComprobantes({ planillaId, puedeEnviar }: { planillaId: str
   const [abierto, setAbierto] = useState(false);
   return (
     <>
-      <button type="button" className="btn btn-secondary" onClick={() => setAbierto(true)} data-boton-comprobantes>Comprobantes de pago</button>
+      <button type="button" className="btn btn-soft" onClick={() => setAbierto(true)} data-boton-comprobantes><IconoComprobante />Comprobantes de pago</button>
       {abierto && <ComprobantesLote ids={[planillaId]} nombre="esta planilla" puedeEnviar={puedeEnviar} onCerrar={(cambio) => { setAbierto(false); if (cambio) router.refresh(); }} />}
     </>
   );

@@ -100,9 +100,17 @@ export function unirNombres(nombres: readonly string[]): string {
 
 // ─── Sucursales sin planilla en un período ─────────────────────────────────────
 
-/** Quien cobra en el período, con dónde está hoy. */
-export interface EmpleadoDelPeriodo {
+/** Quien quedó fuera de la planilla de su sucursal: para nombrarlo en el aviso. */
+export interface PersonaFuera {
   id: string;
+  codigo: string;
+  nombre: string;
+  /** Sus fechas de ingreso y salida no le dan ningún día del período: recalcular no lo incluye. */
+  sinDias: boolean;
+}
+
+/** Quien cobra en el período, con dónde está hoy. */
+export interface EmpleadoDelPeriodo extends PersonaFuera {
   empresaId: string;
   sucursalId: string;
   sucursal: string;
@@ -131,6 +139,7 @@ export interface UnidadSinPlanilla {
   nombre: string;
   /** Cuántas personas de aquí cobran en el período y no están en ninguna planilla de esas fechas. */
   empleados: number;
+  personas: PersonaFuera[];
   /**
    * La planilla de esta misma unidad, si ya existe: entonces son personas que entraron o
    * se movieron después de generarla, y lo que corresponde es recalcularla, no otra.
@@ -158,17 +167,43 @@ export function unidadesSinPlanilla(
     if (enPlanilla.has(e.id)) continue;
     const divisionId = conDivisiones ? e.divisionId : null;
     const clave = claveDeUnidadSinPlanilla({ empresaId: e.empresaId, sucursalId: e.sucursalId, divisionId });
+    const persona: PersonaFuera = { id: e.id, codigo: e.codigo, nombre: e.nombre, sinDias: e.sinDias };
     const u = unidades.get(clave);
-    if (u) { u.empleados++; continue; }
+    if (u) { u.empleados++; u.personas.push(persona); continue; }
     const propia = planillas.find((p) => p.empresaId === e.empresaId && p.sucursalId === e.sucursalId
       && (p.divisionId ?? null) === divisionId && !p.departamentoId && p.estado !== "ANULADA");
     unidades.set(clave, {
       clave, empresaId: e.empresaId, sucursalId: e.sucursalId, divisionId,
       grupo: e.sucursal, nombre: divisionId ? e.division ?? e.sucursal : e.sucursal,
-      empleados: 1, planilla: propia ? { id: propia.id, estado: propia.estado } : null,
+      empleados: 1, personas: [persona], planilla: propia ? { id: propia.id, estado: propia.estado } : null,
     });
   }
+  for (const u of unidades.values()) u.personas.sort((a, b) => a.nombre.localeCompare(b.nombre, "es") || a.codigo.localeCompare(b.codigo));
   return [...unidades.values()].sort((a, b) => a.grupo.localeCompare(b.grupo, "es") || a.nombre.localeCompare(b.nombre, "es"));
+}
+
+/**
+ * Cómo incluir a quien quedó fuera de la planilla de su sucursal, con el nombre de los
+ * botones que va a encontrar en ella (`PlanillaActions`). Sólo un borrador se recalcula, y
+ * recalcularlo vuelve a tomar a todo el personal: lo que cambia es cuánto hay que
+ * devolverla antes. `reabrible`: pagada, de un mes en período de adaptación.
+ */
+export function comoIncluir(estado: EstadoLista, cuantos: number, reabrible = false): string {
+  const incluir = cuantos === 1 ? "incluirlo" : "incluirlos";
+  switch (estado) {
+    case "BORRADOR":
+      return `Para ${incluir}, abra la planilla y pulse «Recalcular».`;
+    case "CALCULADA":
+      return `Para ${incluir}, abra la planilla, pulse «Volver a borrador» y luego «Recalcular». Después confírmela otra vez.`;
+    case "APROBADA":
+      return `Para ${incluir}, abra la planilla y pulse, en este orden, «Reabrir planilla», «Volver a borrador» y «Recalcular». Después confírmela y apruébela otra vez.`;
+    case "PAGADA":
+      return reabrible
+        ? `La planilla ya está pagada, pero su mes está en período de adaptación. Para ${incluir}, abra la planilla con una cuenta de administrador, pulse «Reabrir para corregir» y luego «Recalcular». Después confírmela, apruébela y márquela como pagada otra vez.`
+        : `La planilla ya está pagada y no admite más personas. Para ${incluir} hay que anularla y generarla de nuevo.`;
+    default:
+      return "";
+  }
 }
 
 /** El nombre de cada unidad para una lista: sólo la sucursal si todas son del mismo grupo. */

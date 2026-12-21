@@ -199,7 +199,7 @@ export default async function PlanillasPage({
       const nombresFuera = nombresDeUnidades(r.fuera);
       faltantes[clave] = {
         faltan: r.faltan.map((u, j) => ({ nombre: nombresFaltan[j], empleados: u.empleados })),
-        fuera: r.fuera.map((u, j) => ({ nombre: nombresFuera[j], empleados: u.empleados, planillaId: u.planilla!.id, estado: u.planilla!.estado })),
+        fuera: r.fuera.map((u, j) => ({ nombre: nombresFuera[j], empleados: u.empleados, personas: u.personas, planillaId: u.planilla!.id, estado: u.planilla!.estado, reabrible: u.reabrible })),
       };
     }
   }
@@ -425,7 +425,7 @@ export default async function PlanillasPage({
         grupos.reciente || sinGenerar ? (
           <SeleccionPlanillas puedeImprimir={puede(usuario, "reportes.ver")} permisos={[...permisosLote]} orden={vistaPlanilla.orden} dir={vistaPlanilla.dir} horas={vistaPlanilla.horas}>
             <PlanillasPorPeriodo grupos={grupos} hoy={hoy} puedeImprimir={puede(usuario, "reportes.ver")}
-              puedeGenerar={puedeCrear} faltantes={faltantes} sinGenerar={sinGenerar} />
+              puedeGenerar={puedeCrear} verFichas={puede(usuario, "empleados.ver")} faltantes={faltantes} sinGenerar={sinGenerar} />
           </SeleccionPlanillas>
         ) : (
           <div className="panel">

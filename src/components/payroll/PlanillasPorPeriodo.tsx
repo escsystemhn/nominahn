@@ -9,6 +9,8 @@
  */
 
 import Link from "next/link";
+import AvisoFueraDePlanilla, { type FueraDePlanilla } from "@/components/payroll/AvisoFueraDePlanilla";
+import { IconoComprobante, IconoImprimir } from "@/components/payroll/IconosPlanilla";
 import EstadoBadge, { estadoDePlanilla } from "@/components/ui/EstadoBadge";
 import FilaEnlace from "@/components/ui/FilaEnlace";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -19,7 +21,7 @@ import { ETIQUETA_TIPO_PLANILLA, type TipoPlanillaPeriodo } from "@/lib/payroll/
 /** Lo que falta en un período: sucursales sin planilla y personas fuera de la suya. */
 export interface FaltaEnPeriodo {
   faltan: Array<{ nombre: string; empleados: number }>;
-  fuera: Array<{ nombre: string; empleados: number; planillaId: string; estado: EstadoLista }>;
+  fuera: FueraDePlanilla[];
 }
 
 /** El período en curso cuando todavía no tiene ninguna planilla. */
@@ -39,6 +41,8 @@ interface Contexto {
   hoy: string;
   puedeImprimir: boolean;
   puedeGenerar: boolean;
+  /** Si el aviso de quién quedó fuera enlaza a su ficha. */
+  verFichas: boolean;
   faltantes: Record<string, FaltaEnPeriodo>;
 }
 
@@ -81,7 +85,7 @@ function BotonGenerar({ p, children, primario = false }: { p: { tipo: string; de
 }
 
 /** Debajo de la tabla de un período: las sucursales sin planilla y quién quedó fuera de la suya. */
-function FaltaGenerar({ p, f, puedeGenerar }: { p: Periodo; f: FaltaEnPeriodo; puedeGenerar: boolean }) {
+function FaltaGenerar({ p, f, puedeGenerar, verFichas }: { p: Periodo; f: FaltaEnPeriodo; puedeGenerar: boolean; verFichas: boolean }) {
   const empleados = f.faltan.reduce((n, u) => n + u.empleados, 0);
   const frecuencia = ETIQUETA_TIPO_PLANILLA[p.tipo].toLowerCase();
   return (
@@ -95,11 +99,9 @@ function FaltaGenerar({ p, f, puedeGenerar }: { p: Periodo; f: FaltaEnPeriodo; p
         </div>
       )}
       {f.fuera.map((u) => (
-        <p key={u.planillaId} className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900" data-fuera-de-planilla>
-          {u.nombre}: {plural(u.empleados, "empleado de planilla", "empleados de planilla")} {frecuencia} no {u.empleados === 1 ? "está" : "están"} en su planilla de este período (entró o cambió de sucursal después de generarla).
-          {u.estado === "BORRADOR" ? " Recalcule el borrador para incluirlo." : ""}{" "}
-          <Link href={`/planillas/${u.planillaId}`} className="font-medium underline">Abrir la planilla</Link>
-        </p>
+        <div key={u.planillaId} className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-fuera-de-planilla>
+          <AvisoFueraDePlanilla u={u} frecuencia={frecuencia} verFichas={verFichas} />
+        </div>
       ))}
     </>
   );
@@ -152,10 +154,19 @@ function TablaPeriodo({ p, c }: { p: Periodo; c: Contexto }) {
             Marcar todas
           </label>
           {grupo && <span className="mr-auto text-sm font-medium text-gray-700">{grupo}</span>}
-          {puedeImprimir && (
-            <button type="button" className="btn btn-secondary btn-sm" data-lote="imprimir" data-ids={ids} data-nombre={p.nombre}>Imprimir el período</button>
-          )}
-          <button type="button" className="btn btn-secondary btn-sm" data-lote="comprobantes" data-ids={ids} data-nombre={p.nombre}>Comprobantes del período</button>
+          {/* En el celular caben los dos en una fila, con el texto corto (el largo lo sigue leyendo el lector de pantalla). */}
+          <span className="flex w-full gap-2 sm:ml-auto sm:w-auto">
+            {puedeImprimir && (
+              <button type="button" className="btn btn-secondary btn-sm flex-1 sm:flex-none" data-lote="imprimir" data-ids={ids} data-nombre={p.nombre}>
+                <IconoImprimir />
+                <span>Imprimir<span className="max-sm:sr-only"> el período</span></span>
+              </button>
+            )}
+            <button type="button" className="btn btn-soft btn-sm flex-1 sm:flex-none" data-lote="comprobantes" data-ids={ids} data-nombre={p.nombre}>
+              <IconoComprobante />
+              <span>Comprobantes<span className="max-sm:sr-only"> del período</span></span>
+            </button>
+          </span>
         </div>
       )}
       <div className="overflow-x-auto">
@@ -201,7 +212,7 @@ function TablaPeriodo({ p, c }: { p: Periodo; c: Contexto }) {
           </tbody>
         </table>
       </div>
-      {c.faltantes[p.clave] && <FaltaGenerar p={p} f={c.faltantes[p.clave]} puedeGenerar={c.puedeGenerar} />}
+      {c.faltantes[p.clave] && <FaltaGenerar p={p} f={c.faltantes[p.clave]} puedeGenerar={c.puedeGenerar} verFichas={c.verFichas} />}
     </div>
   );
 }
@@ -272,18 +283,19 @@ function HuecoDelPeriodo({ g, puedeGenerar }: { g: PeriodoSinGenerar; puedeGener
   );
 }
 
-export default function PlanillasPorPeriodo({ grupos, hoy, puedeImprimir, puedeGenerar = false, faltantes = {}, sinGenerar = null }: {
+export default function PlanillasPorPeriodo({ grupos, hoy, puedeImprimir, puedeGenerar = false, verFichas = false, faltantes = {}, sinGenerar = null }: {
   grupos: Grupos;
   hoy: string;
   puedeImprimir: boolean;
   puedeGenerar?: boolean;
+  verFichas?: boolean;
   /** Por clave de período (`claveDePeriodo`): sólo los del mes más reciente. */
   faltantes?: Record<string, FaltaEnPeriodo>;
   sinGenerar?: PeriodoSinGenerar | null;
 }) {
   const { reciente, anteriores, anios } = grupos;
   if (!reciente && !sinGenerar) return null;
-  const c: Contexto = { hoy, puedeImprimir, puedeGenerar, faltantes };
+  const c: Contexto = { hoy, puedeImprimir, puedeGenerar, verFichas, faltantes };
   const esteMes = hoy.slice(0, 7);
   // El hueco va con su mes: arriba del mes más reciente si es el mismo; si no, en una
   // sección propia antes o después de él, según cuál sea más reciente.

@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { Modal } from "@/components/ui/ModalForm";
 import ArchivoBanco from "@/components/payroll/ArchivoBanco";
 import ComprobantesLote from "@/components/payroll/ComprobantesLote";
+import { IconoComprobante, IconoImprimir } from "@/components/payroll/IconosPlanilla";
 import { ListaProceso, PieProceso, VentanaLote, resumenProceso, useProcesoLote, type Paso, type Resultado } from "@/components/payroll/ProcesoLote";
 import { ACCIONES_LOTE, accionesDisponibles, repartirLote, type AccionLote } from "@/lib/payroll/lote-planillas";
 import type { EstadoLista } from "@/lib/payroll/planillas-por-periodo";
@@ -247,9 +248,9 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
               </span>
             )}
             {puedeImprimir && (
-              <button type="button" className="btn btn-secondary" onClick={() => setLote({ tipo: "imprimir", ids, nombre: nombreLote })}>Imprimir</button>
+              <button type="button" className="btn btn-secondary" onClick={() => setLote({ tipo: "imprimir", ids, nombre: nombreLote })}><IconoImprimir />Imprimir</button>
             )}
-            <button type="button" className="btn btn-secondary" onClick={() => setLote({ tipo: "comprobantes", ids, nombre: nombreLote })}>Comprobantes</button>
+            <button type="button" className="btn btn-soft" onClick={() => setLote({ tipo: "comprobantes", ids, nombre: nombreLote })}><IconoComprobante />Comprobantes</button>
             {permisos.includes("planillas.pagar") && pagables.length > 0 && (
               <button type="button" className="btn btn-secondary" onClick={() => setBanco(pagables)}>Archivo del banco</button>
             )}
