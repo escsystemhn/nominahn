@@ -224,6 +224,13 @@ export default function NuevaPlanillaForm({
             </select>
           </div>}
         </div>
+        {!deComisiones && conDivisiones && !form.divisionId && !form.departamentoId && (form.sucursalId ? divisionesSucursal : divisiones.filter((v) => sucursalesEmpresa.some((s) => s.id === v.sucursalId))).length > 1 && (
+          <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900" data-aviso-una-sola>
+            Será una sola planilla para {form.sucursalId ? `las ${divisionesSucursal.length} ${niveles.divisiones.toLowerCase()} de ${sucursales.find((s) => s.id === form.sucursalId)?.nombre ?? niveles.sucursal.toLowerCase()}` : niveles.todasSucursales.toLowerCase()}: se
+            confirma, se aprueba y se paga completa. Para tener una por {niveles.division.toLowerCase()}, use{" "}
+            <Link href="/planillas" className="font-medium underline underline-offset-2">Generar período</Link>, en Planillas.
+          </p>
+        )}
       </fieldset>
 
       {deComisiones ? (

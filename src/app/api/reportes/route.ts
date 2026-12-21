@@ -16,6 +16,8 @@ import { hojasPlanillaDetallada, hojasPorDivision, tablaPlanillaDetallada, tabla
 import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
 import { comparadorPlanilla, direccionPorOmision, esCampoOrden, type CampoOrden, type FilaOrdenable } from "@/lib/payroll/vista-planilla";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
+import { filtroDeSeleccion, leerSeleccion, planillasDe } from "@/lib/payroll/seleccion-planillas";
+import { unirNombres } from "@/lib/payroll/lote-planillas";
 import { deduccionesPorNombre, leerDeduccionesGuardadas } from "@/lib/payroll/deducciones-de-linea";
 import { cargarParametrosLegales } from "@/lib/payroll/parametros-bd";
 import { horasPorRecargoDeLineas } from "@/lib/payroll/horas-extra-comprobante-bd";
@@ -54,7 +56,9 @@ export async function GET(req: NextRequest) {
   // Obligatoria en «nomina-banco»; en los reportes de planilla, acota a una sola.
   const planillaId = searchParams.get("planillaId") || undefined;
   // Las de un período, elegidas en la lista de Planillas («Imprimir» del período, 2026-11-24).
-  const planillaIds = planillaId ? [] : [...new Set((searchParams.get("planillaIds") ?? "").split(",").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9_-]{1,64}$/.test(x)))].slice(0, 300);
+  // Cada una es una planilla o una sola sucursal de una planilla de todo el grupo (2026-12-21).
+  const piezas = planillaId ? [] : leerSeleccion(searchParams.get("planillaIds")).piezas.slice(0, 300);
+  const planillaIds = planillasDe(piezas);
   // Un borrador sólo sale si se eligen esas planillas: sumado a un período contaría
   // dinero que todavía no se ha confirmado. Y una anulada nunca: no se pagó.
   const planillasDelReporte: Prisma.PlanillaWhereInput = planillaId
@@ -94,7 +98,9 @@ export async function GET(req: NextRequest) {
   const porEmpleado = { empleado: filtroEmp };
   const whereEmp: Prisma.EmpleadoWhereInput = { AND: [{ estado: "ACTIVO" }, filtroEmp] };
   // Las líneas de planilla se filtran por dónde estaba la persona al pagarse.
-  const filtroDet: Prisma.PlanillaDetalleWhereInput = { AND: [filtroDetallesOrg(alcance), filtroPorEmpleado(g.usuario)] };
+  const filtroDet: Prisma.PlanillaDetalleWhereInput = {
+    AND: [filtroDetallesOrg(alcance), filtroPorEmpleado(g.usuario), ...(piezas.some((x) => x.parte) ? [filtroDeSeleccion(piezas)] : [])],
+  };
 
   if (reporteId === "estructura-organizacional") {
     // Grupo y sucursal vienen del alcance pedido; el departamento no aplica (es el nivel que se lista).
@@ -900,6 +906,18 @@ export async function GET(req: NextRequest) {
       if (borradores) {
         titulo = `${titulo} (${borradores === pls.length ? "BORRADOR" : "CON BORRADORES"})`;
         filtros.push(`BORRADOR: ${borradores === 1 ? "una planilla sin confirmar" : `${borradores} planillas sin confirmar`}`);
+      }
+      // De una planilla de todo el grupo, sólo algunas sucursales: que el papel lo diga.
+      const partes = piezas.flatMap((x) => (x.parte ? [x.parte] : []));
+      if (partes.length) {
+        const [divs, grupos] = await Promise.all([
+          prisma.division.findMany({ where: { id: { in: partes.flatMap((x) => x.divisionId ?? []) } }, select: { nombre: true }, orderBy: { nombre: "asc" } }),
+          prisma.sucursal.findMany({ where: { id: { in: partes.filter((x) => x.divisionId === undefined).map((x) => x.grupoId) } }, select: { nombre: true }, orderBy: { nombre: "asc" } }),
+        ]);
+        const nombres = [...grupos, ...divs].map((x) => x.nombre).concat(partes.some((x) => x.divisionId === null) ? [niveles.sinDivision] : []);
+        const incompletas = planillasDe(piezas.filter((x) => x.parte)).length;
+        const de = piezas.length === partes.length ? "Sólo" : `De ${incompletas === 1 ? "una" : incompletas} de ellas, sólo`;
+        filtros.push(`${de} ${unirNombres(nombres)}`);
       }
     }
   }

@@ -13,6 +13,8 @@ import type { PrismaClient, TipoPlanilla } from "@prisma/client";
 import { filtroEmpleados, type UsuarioConAlcance } from "@/lib/auth/alcance";
 import { filtroPlanillas } from "./alcance-planilla";
 import { filtroCobraEnPeriodo } from "./elegibles";
+import { etiquetasNiveles } from "@/lib/organizacion/estructura";
+import { jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { faltantesDelPeriodo } from "./faltantes-periodo-bd";
 import { nombresDeUnidades } from "./lote-planillas";
 import { TIPOS_PLANILLA, periodoQueContiene, type PeriodoPlanilla } from "./periodos-planilla";
@@ -54,6 +56,7 @@ export async function periodosSinGenerar(
   });
   const tipos = TIPOS_PLANILLA.filter((t) => conGente.some((c) => c.tipoPlanilla === t && c._count._all > 0));
 
+  const sinAsignar = etiquetasNiveles(await jerarquiaNominaHabilitada(db)).sinDivision.toLowerCase();
   const salida: PeriodoSinGenerar[] = [];
   for (const tipo of tipos) {
     const actual = periodoQueContiene(tipo, hoy);
@@ -64,11 +67,13 @@ export async function periodosSinGenerar(
       buscar(anterior),
       buscar(actual),
     ]);
+    const pendientes = (r: Awaited<ReturnType<typeof buscar>>) => [...r.faltan, ...r.sinDivision];
     const anotar = (p: PeriodoPlanilla, r: Awaited<ReturnType<typeof buscar>>, vencido: boolean) => salida.push({
-      ...p, sucursales: nombresDeUnidades(r.faltan), empleados: r.faltan.reduce((n, u) => n + u.empleados, 0), vencido,
+      ...p, sucursales: [...nombresDeUnidades(r.faltan), ...r.sinDivision.map((u) => `${u.grupo} (${sinAsignar})`)],
+      empleados: pendientes(r).reduce((n, u) => n + u.empleados, 0), vencido,
     });
-    if (ra.faltan.length > 0 && (usadoAntes > 0 || ra.planillas.length > 0)) anotar(anterior, ra, true);
-    if (rc.faltan.length > 0 && avisarDelEnCurso(actual, hoy, rc.planillas.length > 0)) anotar(actual, rc, false);
+    if (pendientes(ra).length > 0 && (usadoAntes > 0 || ra.planillas.length > 0)) anotar(anterior, ra, true);
+    if (pendientes(rc).length > 0 && avisarDelEnCurso(actual, hoy, rc.planillas.length > 0)) anotar(actual, rc, false);
   }
   return salida;
 }

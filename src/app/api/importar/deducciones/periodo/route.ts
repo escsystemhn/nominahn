@@ -8,6 +8,15 @@
  * El formato por grupo (2026-11-27) trae una hoja por tipo de planilla, cada una de su
  * período (`leerArchivoDeMontos`): cada hoja se valida contra el suyo y el período
  * elegido no se usa. Todo queda en un solo lote, que se aplica todo o nada.
+ *
+ * USAR EL ARCHIVO DE OTRA QUINCENA (2026-12-21): lo que no cambia de una quincena a otra ya
+ * está escrito en el Excel de la pasada. Si el archivo es de un período y se eligió otro, la
+ * revisión lo dice (`otroPeriodo`) y:
+ *  · `destino` = ELEGIDO aplica el libro por grupo al período elegido (la hoja mensual, al mes
+ *    de esa quincena); SUYO, a sus propios períodos. Sin decirlo, a los suyos, salvo que su
+ *    planilla ya esté cerrada: ahí no puede entrar nada y se propone el elegido;
+ *  · `propios` = 1 toma también los días trabajados, las horas extra y la base del RAP que
+ *    traía: son de aquella quincena, y sin pedirlo no se copian.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -16,24 +25,34 @@ import { requerirPermiso } from "@/lib/auth/guard";
 import { alcanzaEmpleado } from "@/lib/auth/alcance";
 import { crearLote, leerArchivo } from "@/lib/importacion/lote";
 import { ACEPTA_PLANTILLA, leerArchivoDeMontos } from "@/lib/importacion/xlsx";
-import { cargarContexto, etiquetaTipo, sugerirTiposNuevos, validarMontos, type HojaMontos, type ResultadoMontos } from "@/lib/importacion/montos-periodo";
+import {
+  cargarContexto, cargarDeduccionesDelPeriodo, estadosDelPeriodo, etiquetaTipo, sugerirTiposNuevos, validarMontos,
+  type HojaMontos, type ResultadoMontos,
+} from "@/lib/importacion/montos-periodo";
+import type { CeldasExportadas } from "@/lib/importacion/celdas-exportadas";
 import {
   TIPOS_PLANILLA,
   errorDePeriodo,
   frasePeriodo,
-  periodoDeNombreArchivo,
-  rangoPeriodo,
+  mismoPeriodo,
+  periodoParaHoja,
   type PeriodoPlanilla,
   type TipoPlanillaPeriodo,
 } from "@/lib/payroll/periodos-planilla";
-import type { InformeValidacion } from "@/lib/importacion/tipos";
+import type { ArchivoOtroPeriodo, DestinoArchivo, InformeValidacion } from "@/lib/importacion/tipos";
 
-/** Lo validado de una hoja: la única del archivo de siempre, o una del libro por grupo. */
-interface Parte {
+/** Una hoja por validar: la única del archivo de siempre, o una del libro por grupo. */
+interface PorValidar {
   /** El nombre de la hoja en el libro por grupo; null en un archivo de una sola hoja. */
   hoja: string | null;
+  /** A qué período se aplica. */
   periodo: PeriodoPlanilla;
+  /** Para qué período se descargó, si es otro. */
+  delArchivo: PeriodoPlanilla | null;
   texto: string;
+  exportado: CeldasExportadas | null;
+}
+interface Parte extends PorValidar {
   r: ResultadoMontos;
 }
 
@@ -68,25 +87,59 @@ export async function POST(req: NextRequest) {
   const errorPeriodo = errorDePeriodo({ desde, hasta });
   if (errorPeriodo) return NextResponse.json({ error: errorPeriodo }, { status: 400 });
   const periodo = { tipo, desde, hasta };
+  const pedido = form.get("destino");
+  const destinoPedido: DestinoArchivo | null = pedido === "SUYO" || pedido === "ELEGIDO" ? pedido : null;
+  const conPropios = form.get("propios") === "1";
 
   const archivo = await leerArchivo(form, "archivo", ACEPTA_PLANTILLA);
   if (!archivo.ok) return NextResponse.json({ error: archivo.error }, { status: 400 });
   const lectura = await leerArchivoDeMontos(archivo.nombre, archivo.bytes);
   if (!lectura.ok) return NextResponse.json({ error: lectura.error }, { status: 400 });
 
-  // Un archivo de siempre: una parte, del período elegido. El libro por grupo: una por hoja, cada una del suyo.
+  // Un archivo de siempre: una parte, del período elegido. El libro por grupo: una por hoja, cada una del suyo
+  // o, si es de otra quincena y se pide, del período elegido.
   const porGrupo = !!lectura.hojas;
-  const aValidar = lectura.hojas
-    ? lectura.hojas.map((h) => ({ hoja: h.nombre, periodo: h.periodo, texto: h.texto, exportado: h.exportado }))
-    : [{ hoja: null, periodo, texto: lectura.texto, exportado: lectura.exportado }];
+  const distinto = (suyo: PeriodoPlanilla | null, destino: PeriodoPlanilla) => (suyo && !mismoPeriodo(suyo, destino) ? suyo : null);
+  const paraElegido: PorValidar[] = lectura.hojas
+    ? lectura.hojas.map((h) => {
+        const destino = periodoParaHoja(h.periodo, periodo);
+        return { hoja: h.nombre, periodo: destino, delArchivo: distinto(h.periodo, destino), texto: h.texto, exportado: h.exportado };
+      })
+    : [{ hoja: null, periodo, delArchivo: distinto(lectura.periodo, periodo), texto: lectura.texto, exportado: lectura.exportado }];
+  const esDeOtro = paraElegido.some((p) => p.delArchivo);
   const alcanza = (e: Parameters<typeof alcanzaEmpleado>[1]) => alcanzaEmpleado(g.usuario, e);
-  const partes: Parte[] = [];
   let tiposExistentes: InformeValidacion["tiposExistentes"] = [];
-  for (const p of aValidar) {
-    const ctx = await cargarContexto(prisma, p.periodo);
-    tiposExistentes = ctx.tipos.map((t) => ({ codigo: t.codigo, etiqueta: etiquetaTipo(t) }));
-    // Lo que traía cada celda al descargarse: así se sabe qué borró la persona.
-    partes.push({ ...p, r: validarMontos(p.texto, { ...ctx, exportado: p.exportado }, alcanza) });
+  const validarPartes = async (lista: readonly PorValidar[]): Promise<Parte[]> => {
+    const salida: Parte[] = [];
+    for (const p of lista) {
+      const ctx = await cargarContexto(prisma, p.periodo);
+      tiposExistentes = ctx.tipos.map((t) => ({ codigo: t.codigo, etiqueta: etiquetaTipo(t) }));
+      const deOtroPeriodo = p.delArchivo
+        ? {
+            estados: estadosDelPeriodo(
+              await cargarDeduccionesDelPeriodo(prisma, [...ctx.empleados.values()].map((e) => e.id), ctx.tipos.map((t) => t.id), p.delArchivo),
+              p.delArchivo,
+            ),
+            conPropios,
+            otroMes: p.delArchivo.desde.slice(0, 7) !== p.periodo.desde.slice(0, 7),
+          }
+        : null;
+      // Lo que traía cada celda al descargarse: así se sabe qué borró la persona.
+      salida.push({ ...p, r: validarMontos(p.texto, { ...ctx, exportado: p.exportado, deOtroPeriodo }, alcanza) });
+    }
+    return salida;
+  };
+  let destino: DestinoArchivo = !porGrupo ? "ELEGIDO" : destinoPedido ?? "SUYO";
+  const paraSuyo: PorValidar[] = lectura.hojas
+    ? lectura.hojas.map((h) => ({ hoja: h.nombre, periodo: h.periodo, delArchivo: null, texto: h.texto, exportado: h.exportado }))
+    : paraElegido;
+  let partes = await validarPartes(destino === "ELEGIDO" ? paraElegido : paraSuyo);
+  if (
+    porGrupo && esDeOtro && !destinoPedido && partes.some(({ r }) => r.filasCerradas > 0)
+    && partes.every(({ r }) => r.operaciones.length === 0 && !r.incidencias.some((i) => i.severidad === "ERROR"))
+  ) {
+    destino = "ELEGIDO";
+    partes = await validarPartes(paraElegido);
   }
   const codigos = await prisma.tipoDeduccionConfig.findMany({ select: { codigo: true } });
 
@@ -95,7 +148,7 @@ export async function POST(req: NextRequest) {
   const incidencias = partes.flatMap(({ hoja, r }) => r.incidencias.map((i) => deHoja(i, hoja)));
   const filasVistas = partes.flatMap(({ hoja, r }) => r.previsualizacion.map((f) => deHoja(f, hoja)));
   const operaciones = partes.flatMap(({ periodo: p, r }) => r.operaciones.map((o) => ({ ...o, ...p })));
-  const suma = (k: "nuevos" | "cambian" | "seQuitan" | "sinCambio" | "sinMontos" | "vaciasConMonto" | "totalFilas") => partes.reduce((n, { r }) => n + r[k], 0);
+  const suma = (k: "nuevos" | "cambian" | "seQuitan" | "sinCambio" | "sinMontos" | "vaciasConMonto" | "totalFilas" | "noAplicados") => partes.reduce((n, { r }) => n + r[k], 0);
   const desconocidas = [...new Set(partes.flatMap(({ r }) => r.columnasDesconocidas))];
   const columnasLeidas = [...new Map(partes.flatMap(({ r }) => r.columnasLeidas).map((c) => [c.cabecera, c])).values()];
   // Totales de control, por hoja en el libro por grupo: cada hoja es otra planilla.
@@ -112,15 +165,24 @@ export async function POST(req: NextRequest) {
     ? `Los encabezados se leyeron en ${h.dosFilas ? `las filas ${h.lineaCabecera} y ${h.lineaCabecera + 1}` : `la fila ${h.lineaCabecera}`}; lo de arriba se ignora.`
     : "";
 
-  // El archivo exportado lleva sus fechas en el nombre: si no coinciden con las elegidas, se avisa.
-  const delNombre = porGrupo ? null : periodoDeNombreArchivo(archivo.nombre);
-  if (delNombre && (delNombre.desde !== desde || delNombre.hasta !== hasta)) {
-    incidencias.unshift({
-      linea: 1,
-      severidad: "AVISO",
-      mensaje: `El archivo se exportó para el período ${rangoPeriodo(delNombre.desde, delNombre.hasta)}, pero eligió ${rangoPeriodo(desde, hasta)}. Los montos se aplicarán al período elegido.`,
-    });
-  }
+  // El archivo es de otro período que el elegido: la revisión lo dice y deja decidir qué hacer con él.
+  const suyos = lectura.hojas ? lectura.hojas.map((h) => h.periodo) : lectura.periodo ? [lectura.periodo] : [];
+  const principal = suyos.find((p) => p.tipo === periodo.tipo) ?? suyos[0];
+  const otroPeriodo: ArchivoOtroPeriodo | undefined = esDeOtro && principal
+    ? {
+        delArchivo: frasePeriodo(principal, "de"),
+        elegido: frasePeriodo(periodo, "a"),
+        porGrupo,
+        destino,
+        hojas: (lectura.hojas ?? []).map((h) => ({ hoja: h.nombre, suyo: frasePeriodo(h.periodo, "a"), destino: frasePeriodo(periodoParaHoja(h.periodo, periodo), "a") })),
+        conPropios,
+        propios: {
+          dias: partes.reduce((n, { r }) => n + r.propios.dias, 0),
+          horas: partes.reduce((n, { r }) => n + r.propios.horas, 0),
+          base: partes.reduce((n, { r }) => n + r.propios.base, 0),
+        },
+      }
+    : undefined;
 
   const nuevos = suma("nuevos");
   const cambian = suma("cambian");
@@ -128,6 +190,7 @@ export async function POST(req: NextRequest) {
   const sinCambio = suma("sinCambio");
   const sinMontos = suma("sinMontos");
   const vaciasConMonto = suma("vaciasConMonto");
+  const noAplicados = suma("noAplicados");
   const totalErrores = incidencias.filter((i) => i.severidad === "ERROR").length;
   const aplicable = totalErrores === 0 && operaciones.length > 0;
   const lote = await crearLote(prisma, {
@@ -143,7 +206,8 @@ export async function POST(req: NextRequest) {
   });
 
   const hojasDelLibro = porGrupo
-    ? `El libro trae ${partes.length === 1 ? "una hoja" : `${partes.length} hojas`}: ${partes.map((p) => `«${p.hoja}», ${frasePeriodo(p.periodo, "de").replace(/^(del|de la) /, "")}`).join("; ")}. Cada hoja se aplica a su período: el elegido arriba no se usa.`
+    ? `El libro trae ${partes.length === 1 ? "una hoja" : `${partes.length} hojas`}: ${partes.map((p) => `«${p.hoja}», ${frasePeriodo(p.periodo, "de").replace(/^(del|de la) /, "")}`).join("; ")}. ${
+        esDeOtro && destino === "ELEGIDO" ? "Se usa para el período que eligió." : "Cada hoja se aplica a su período: el elegido arriba no se usa."}`
     : "";
   const informe: InformeValidacion = {
     loteId: aplicable ? lote.id : null,
@@ -152,7 +216,7 @@ export async function POST(req: NextRequest) {
     totalFilas: suma("totalFilas"),
     totalCrear: nuevos,
     totalActualizar: cambian + seQuitan,
-    totalOmitir: sinCambio,
+    totalOmitir: sinCambio + noAplicados,
     totalErrores,
     incidencias,
     filas: filasVistas,
@@ -164,6 +228,7 @@ export async function POST(req: NextRequest) {
       { label: "Cambian", valor: cambian },
       { label: "Se quitan", valor: seQuitan },
       { label: "Sin cambio", valor: sinCambio },
+      ...(noAplicados ? [{ label: "No se aplican", valor: noAplicados }] : []),
       { label: "Con errores", valor: totalErrores },
     ],
     resumen: [
@@ -173,6 +238,7 @@ export async function POST(req: NextRequest) {
           ? "Las deducciones de cada planilla no cambian: en cada período, el monto nuevo las reemplaza."
           : `Se aplicarán sólo ${frasePeriodo(periodo, "a")}. Las deducciones de cada planilla no cambian: en este período, el monto nuevo las reemplaza.`
         : totalErrores > 0 ? ""
+        : noAplicados ? "No hay nada que se pueda aplicar: vea abajo por qué."
         : vaciasConMonto ? "No hay nada que cambiar: en este archivo una celda vacía no quita el monto que ya tiene el sistema (vea la advertencia de abajo)."
         : "El archivo coincide con lo que ya hay en el período: no hay nada que cambiar.",
       sinMontos ? `${sinMontos} ${sinMontos === 1 ? "fila sin montos no se toca" : "filas sin montos no se tocan"}.` : "",
@@ -182,6 +248,7 @@ export async function POST(req: NextRequest) {
     columnasLeidas,
     tiposExistentes,
     totalesColumnas: totalesColumnas.length ? totalesColumnas : undefined,
+    otroPeriodo,
   };
   return NextResponse.json(informe);
 }

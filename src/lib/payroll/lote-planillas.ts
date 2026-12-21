@@ -126,6 +126,8 @@ export interface PlanillaDelPeriodo {
   sucursalId: string | null;
   divisionId: string | null;
   departamentoId: string | null;
+  /** En una de todo el grupo o de toda la empresa: las sucursales que ya tienen gente en ella. */
+  conGenteDe?: ReadonlyArray<{ sucursalId: string; divisionId: string | null }>;
 }
 
 export interface UnidadSinPlanilla {
@@ -145,6 +147,11 @@ export interface UnidadSinPlanilla {
    * se movieron después de generarla, y lo que corresponde es recalcularla, no otra.
    */
   planilla: { id: string; estado: EstadoLista } | null;
+  /**
+   * Gente sin sucursal en un grupo que sí las usa. No se genera: su planilla sería la de
+   * TODO el grupo, y las de sus sucursales chocarían con ella. Hay que asignarles una.
+   */
+  sinDivision: boolean;
 }
 
 /** La clave de una unidad sin planilla: la misma en la lista, el tablero y la ventana de generar. */
@@ -155,26 +162,46 @@ export const claveDeUnidadSinPlanilla = (u: { empresaId: string; sucursalId: str
  * Agrupa a quienes no están en ninguna planilla del período por la unidad en que se
  * genera la planilla: la sucursal (división) si el nivel está habilitado y la persona
  * tiene una; si no, el grupo. Es la forma en que se trabaja: una planilla por sucursal.
+ *
+ * Si gente de su sucursal ya está en una planilla de todo el grupo (o de toda la empresa),
+ * a quien falta le toca ésa: otra de su sucursal chocaría con ellos. Si no hay nadie de su
+ * sucursal en ella, la de su sucursal se genera aparte, como siempre.
  */
 export function unidadesSinPlanilla(
   empleados: readonly EmpleadoDelPeriodo[],
   enPlanilla: ReadonlySet<string>,
   planillas: readonly PlanillaDelPeriodo[],
   conDivisiones: boolean,
+  /** Grupos en que otra gente sí tiene sucursal, aunque un filtro la deje fuera de `empleados`. */
+  gruposConDivisiones: readonly string[] = [],
 ): UnidadSinPlanilla[] {
   const unidades = new Map<string, UnidadSinPlanilla>();
+  const vigentes = planillas.filter((p) => p.estado !== "ANULADA" && !p.departamentoId);
+  const usanDivisiones = new Set(conDivisiones ? [
+    ...gruposConDivisiones,
+    ...empleados.filter((e) => e.divisionId).map((e) => e.sucursalId),
+    ...vigentes.flatMap((p) => (p.sucursalId && p.divisionId ? [p.sucursalId] : [])),
+  ] : []);
   for (const e of empleados) {
     if (enPlanilla.has(e.id)) continue;
-    const divisionId = conDivisiones ? e.divisionId : null;
-    const clave = claveDeUnidadSinPlanilla({ empresaId: e.empresaId, sucursalId: e.sucursalId, divisionId });
+    const suya = conDivisiones ? e.divisionId : null;
+    const deLaEmpresa = vigentes.filter((p) => p.empresaId === e.empresaId);
+    const conLosSuyos = (p: PlanillaDelPeriodo) => (p.conGenteDe ?? []).some((x) => x.sucursalId === e.sucursalId && (!conDivisiones || x.divisionId === suya));
+    const propia = deLaEmpresa.find((p) => p.sucursalId === e.sucursalId && (p.divisionId ?? null) === suya)
+      ?? deLaEmpresa.find((p) => p.sucursalId === e.sucursalId && !p.divisionId && conLosSuyos(p))
+      ?? deLaEmpresa.find((p) => !p.sucursalId && conLosSuyos(p));
+    // Con una planilla más amplia que su sucursal, la unidad es la de esa planilla.
+    const divisionId = propia ? propia.divisionId ?? null : suya;
+    const deToda = !!propia && !propia.sucursalId;
+    const clave = deToda ? `${e.empresaId}||` : claveDeUnidadSinPlanilla({ empresaId: e.empresaId, sucursalId: e.sucursalId, divisionId });
     const persona: PersonaFuera = { id: e.id, codigo: e.codigo, nombre: e.nombre, sinDias: e.sinDias };
     const u = unidades.get(clave);
     if (u) { u.empleados++; u.personas.push(persona); continue; }
-    const propia = planillas.find((p) => p.empresaId === e.empresaId && p.sucursalId === e.sucursalId
-      && (p.divisionId ?? null) === divisionId && !p.departamentoId && p.estado !== "ANULADA");
     unidades.set(clave, {
       clave, empresaId: e.empresaId, sucursalId: e.sucursalId, divisionId,
-      grupo: e.sucursal, nombre: divisionId ? e.division ?? e.sucursal : e.sucursal,
+      grupo: deToda ? "Toda la empresa" : e.sucursal,
+      nombre: deToda ? "Toda la empresa" : divisionId ? e.division ?? e.sucursal : e.sucursal,
+      sinDivision: !propia && !divisionId && usanDivisiones.has(e.sucursalId),
       empleados: 1, personas: [persona], planilla: propia ? { id: propia.id, estado: propia.estado } : null,
     });
   }

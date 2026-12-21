@@ -1,18 +1,19 @@
 "use client";
 
 /**
- * Lo que comparten el formato por sucursal y el formato por grupo: si sale con los montos
- * de hoy, si lleva los días trabajados y las horas extra, y qué columnas de deducción, en
- * qué orden y si se recuerdan. Ver `FormatoCaptura` y `FormatoGrupo`.
+ * Lo que comparten el formato por sucursal y el formato por grupo: con qué montos sale
+ * (`MontosDelArchivo`), si lleva los días trabajados y las horas extra, y qué columnas de
+ * deducción, en qué orden y si se recuerdan. Ver `FormatoCaptura` y `FormatoGrupo`.
  */
+
+import MontosDelArchivo, { type MontosElegidos } from "@/components/payroll/MontosDelArchivo";
 
 export interface ColumnaFormato { codigo: string; etiqueta: string; incluida: boolean }
 
 export default function OpcionesFormato({
-  conMontos, onConMontos, diasTrabajados, onDiasTrabajados, horasExtra, onHorasExtra, columnas, onColumnas, puedeRecordar, recordar, onRecordar,
+  montos, diasTrabajados, onDiasTrabajados, horasExtra, onHorasExtra, columnas, onColumnas, puedeRecordar, recordar, onRecordar,
 }: {
-  conMontos: boolean;
-  onConMontos: (v: boolean) => void;
+  montos: MontosElegidos;
   diasTrabajados: boolean;
   onDiasTrabajados: (v: boolean) => void;
   horasExtra: boolean;
@@ -35,13 +36,7 @@ export default function OpcionesFormato({
 
   return (
     <>
-      <label className="flex items-start gap-2 text-sm text-gray-800">
-        <input type="checkbox" className="mt-0.5 h-4 w-4" checked={conMontos} onChange={(e) => onConMontos(e.target.checked)} />
-        <span>
-          Con los montos que ya hay en el período
-          <span className="block text-xs text-gray-500">Sin marcar, sale en blanco para llenarlo completo. Al importar, un monto que borre se quita; una celda que ya venía vacía no cambia nada.</span>
-        </span>
-      </label>
+      <MontosDelArchivo m={montos} nombre="formato-montos" />
 
       <label className="flex items-start gap-2 text-sm text-gray-800" data-opcion-dias>
         <input type="checkbox" className="mt-0.5 h-4 w-4" checked={diasTrabajados} onChange={(e) => onDiasTrabajados(e.target.checked)} />

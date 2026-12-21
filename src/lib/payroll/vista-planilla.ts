@@ -130,3 +130,10 @@ export function comparadorPlanilla(campo: CampoOrden, dir: Direccion): (a: FilaO
     return signo * (va - vb) || desempate(a, b);
   };
 }
+
+// ─── La lista de planillas por período ────────────────────────────────────────
+
+/** Las planillas de cada período, por grupo o por sucursal (`planillas-por-unidad.ts`). También se recuerda en este navegador. */
+export type VerPor = "grupo" | "sucursal";
+export const COOKIE_VER_POR = "g360_planillas_ver_por";
+export const leerVerPor = (valor: string | null | undefined): VerPor => (valor === "grupo" ? "grupo" : "sucursal");

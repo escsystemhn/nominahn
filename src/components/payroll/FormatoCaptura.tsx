@@ -15,6 +15,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Campo, Modal } from "@/components/ui/ModalForm";
 import SelectorPeriodo from "@/components/payroll/SelectorPeriodo";
 import OpcionesFormato, { type ColumnaFormato as Columna } from "@/components/payroll/OpcionesFormato";
+import { useMontosDelArchivo } from "@/components/payroll/MontosDelArchivo";
 import { errorDePeriodo, frasePeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
 
 interface Unidad {
@@ -51,7 +52,6 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
   const [unidad, setUnidad] = useState("");
   const [marcados, setMarcados] = useState<ReadonlySet<string>>(new Set());
   const [columnas, setColumnas] = useState<Columna[]>([]);
-  const [conMontos, setConMontos] = useState(true);
   const [horasExtra, setHorasExtra] = useState(false);
   const [diasTrabajados, setDiasTrabajados] = useState(true);
   const [recordar, setRecordar] = useState(true);
@@ -88,6 +88,10 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
     [elegida, marcados],
   );
   const incluidas = columnas.filter((c) => c.incluida);
+  const montos = useMontosDelArchivo(
+    elegida && !errorPeriodo ? [periodo] : [],
+    elegida ? new URLSearchParams({ sucursalId: elegida.sucursalId, divisionId: elegida.divisionId ?? "" }).toString() : "",
+  );
   // Grupos para el selector: con la estructura de grupos, cada uno con sus sucursales.
   const porGrupo = useMemo(() => {
     const m = new Map<string, Unidad[]>();
@@ -120,7 +124,8 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
           sucursalId: elegida.sucursalId, divisionId: elegida.divisionId,
           departamentoIds: elegida.departamentos.filter((d) => marcados.has(d.id)).map((d) => d.id),
           columnas: incluidas.map((c) => c.codigo),
-          conMontos, horasExtra, diasTrabajados, recordar: !!opciones?.puedeRecordar && recordar,
+          montos: montos.origen, anterior: montos.origen === "ANTERIOR" ? montos.anteriorDe(periodo.tipo) : null,
+          horasExtra, diasTrabajados, recordar: !!opciones?.puedeRecordar && recordar,
         }),
       });
       if (!r.ok) {
@@ -195,7 +200,7 @@ export default function FormatoCaptura({ titulo, periodo, onPeriodo, encabezado,
           )}
 
           <OpcionesFormato
-            conMontos={conMontos} onConMontos={setConMontos} diasTrabajados={diasTrabajados} onDiasTrabajados={setDiasTrabajados}
+            montos={montos} diasTrabajados={diasTrabajados} onDiasTrabajados={setDiasTrabajados}
             horasExtra={horasExtra} onHorasExtra={setHorasExtra}
             columnas={columnas} onColumnas={setColumnas} puedeRecordar={opciones.puedeRecordar} recordar={recordar} onRecordar={setRecordar} />
 

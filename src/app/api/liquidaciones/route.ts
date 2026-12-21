@@ -9,12 +9,17 @@ import { parsearBody, zId } from "@/lib/http/validar";
 import {
   calcularLiquidacion,
   CONCEPTO_FONDO_RESERVA,
+  CONCEPTO_PAGADO_13,
+  CONCEPTO_PAGADO_14,
+  CRITERIO_SALARIO_POR_OMISION,
+  FACTOR_DECIMOS,
   salarioOrdinarioPromedio,
   MESES_PROMEDIO_SALARIO,
   MAX_EMPLEADOS_MICROEMPRESA,
+  type CriterioSalarioLiquidacion,
 } from "@/lib/payroll/liquidacion";
-import { calcularDecimo } from "@/lib/payroll/decimos";
-import { money, aNumero, minimo, sumar, CERO, type MoneyInput } from "@/lib/payroll/money";
+import { calcularDecimo, salarioBasePromedio, ventanaDevengo } from "@/lib/payroll/decimos";
+import { money, aNumero, minimo, redondear, sumar, CERO, type Money, type MoneyInput } from "@/lib/payroll/money";
 import { anioDecimoEnCurso, ETIQUETA_ANTICIPO, repartirAnticipos } from "@/lib/prestaciones/anticipos";
 import { anticiposParaLiquidacion, aplicarAnticipos, liberarAnticipos } from "@/lib/prestaciones/anticipos-bd";
 import { cargarParametrosLegales } from "@/lib/payroll/parametros-bd";
@@ -41,6 +46,13 @@ const schemaCalcular = z.object({
    * estima con los aportes de las planillas confirmadas (sin rendimientos).
    */
   saldoFondoReserva: z.number().min(0).optional(),
+  /** Con qué salario se calculan preaviso, cesantía y vacaciones (`CriterioSalarioLiquidacion`). */
+  criterioSalario: z.enum(["ORDINARIO_14_12", "PROMEDIO_DEVENGADO"]).optional(),
+  /**
+   * Salario mensual escrito a mano: el ordinario (antes del × 14/12) o el promedio
+   * devengado, según el criterio. Para cuando el sistema no tiene los seis meses.
+   */
+  salarioMensual: z.number().positive().max(10_000_000).optional(),
   /** Guardar el finiquito. Sin esto sólo se devuelve la simulación. */
   guardar: z.boolean().optional(),
   /**
@@ -88,12 +100,16 @@ export async function POST(req: NextRequest) {
   const {
     empleadoId, causa, fechaSalida, diasVacacionesGozados,
     preavisoOtorgado, salariosPendientes, otrosAdeudos, deducciones, guardar, liquidarPrestamos,
-    saldoFondoReserva,
+    saldoFondoReserva, salarioMensual,
   } = parsed.data;
+  const criterio: CriterioSalarioLiquidacion = parsed.data.criterioSalario ?? CRITERIO_SALARIO_POR_OMISION;
 
   const empleado = await prisma.empleado.findUnique({
     where: { id: empleadoId },
-    select: { id: true, sucursalId: true, departamentoId: true, salarioBase: true, fechaIngreso: true, estado: true, aplicaRap: true },
+    select: {
+      id: true, sucursalId: true, departamentoId: true, salarioBase: true, fechaIngreso: true, estado: true, aplicaRap: true,
+      historialSalarios: { select: { salarioAnterior: true, fechaCambio: true }, orderBy: { fechaCambio: "asc" } },
+    },
   });
   // Fuera de su alcance responde igual que si no existiera (ver alcanzaEmpleado).
   if (!empleado || !alcanzaEmpleado(g.usuario, empleado)) return NextResponse.json({ error: "Empleado no encontrado" }, { status: 404 });
@@ -120,70 +136,115 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // ─── Salario promedio de los últimos seis meses ────────────────────────────
-  // Es la base legal de preaviso, cesantía y décimos. Tomar el último salario a
-  // secas sobrevalora la liquidación de quien acaba de recibir un aumento. Entran
-  // las planillas confirmadas (también la del mes de salida, que paga sólo los días
-  // trabajados) de los seis meses anteriores al de la salida y de ese mismo mes;
-  // el promedio es por mes, no por planilla (ver `salarioOrdinarioPromedio`).
-  const inicioVentana = new Date(Date.UTC(fechaSalida.getUTCFullYear(), fechaSalida.getUTCMonth() - MESES_PROMEDIO_SALARIO, 1));
-  const lineas = await prisma.planillaDetalle.findMany({
-    where: {
-      empleadoId,
-      planilla: { estado: { in: ["CALCULADA", "APROBADA", "PAGADA"] }, fechaInicio: { lte: fechaSalida }, fechaFin: { gte: inicioVentana } },
-    },
-    select: { totalBruto: true, planilla: { select: { fechaInicio: true, fechaFin: true } } },
-  });
-  const promedio = salarioOrdinarioPromedio(
-    lineas.map((l) => ({ totalBruto: l.totalBruto, fechaInicio: l.planilla.fechaInicio, fechaFin: l.planilla.fechaFin })),
-    { fechaSalida, fechaIngreso: empleado.fechaIngreso },
-  );
-  // Sin planillas registradas —empleado reciente o migración— se cae al salario
-  // base, que es el único dato disponible.
-  const salarioPromedio = promedio.promedio.isZero() ? money(empleado.salarioBase) : promedio.promedio;
-  const mesesTexto = (m: number) => `${m.toLocaleString("es-HN", { maximumFractionDigits: 2 })} ${m === 1 ? "mes" : "meses"}`;
-  const notaPromedio = promedio.promedio.isZero()
-    ? "No hay planillas confirmadas en los últimos seis meses: el salario promedio es el salario base del empleado."
-    : `Salario promedio: lo devengado en ${mesesTexto(promedio.meses)} de planillas confirmadas (${promedio.periodos} ${promedio.periodos === 1 ? "planilla" : "planillas"}), llevado a un mes.` +
-      (promedio.meses < MESES_PROMEDIO_SALARIO ? " Son menos de seis meses: se promedió con el tiempo que cubren." : "");
+  // ─── Salario de la liquidación ─────────────────────────────────────────────
+  // Dos criterios (`CriterioSalarioLiquidacion`). En los dos se puede escribir el
+  // salario a mano: el sistema sólo conoce las planillas desde que se empezó a usar.
+  const anio13 = anioDecimoEnCurso("DECIMO_TERCERO", fechaSalida);
+  const anio14 = anioDecimoEnCurso("DECIMO_CUARTO", fechaSalida);
+  const desdeEnVentana = (desde: Date) => (empleado.fechaIngreso > desde ? empleado.fechaIngreso : desde);
+  const salarioBaseEntre = (desde: Date) =>
+    salarioBasePromedio(empleado.salarioBase, empleado.historialSalarios, desdeEnVentana(desde), fechaSalida);
+  const aMano = salarioMensual !== undefined ? money(salarioMensual) : null;
 
-  // ─── Décimos proporcionales pendientes ─────────────────────────────────────
+  /** Base de preaviso, cesantía y vacaciones. */
+  let salarioPromedio: Money;
+  /** Base de cada décimo proporcional. */
+  let salario13: Money;
+  let salario14: Money;
+  /** Salario ordinario antes del × 14/12 (sólo en ese criterio). */
+  let salarioOrdinario: Money | null = null;
+  let notaPromedio: string;
+
+  if (criterio === "ORDINARIO_14_12") {
+    // Salario base de los últimos seis meses (promediado si cambió) y, para los
+    // décimos, el de su propia ventana: lo mismo que calcula la pestaña Décimos.
+    const seisMeses = new Date(Date.UTC(fechaSalida.getUTCFullYear(), fechaSalida.getUTCMonth() - MESES_PROMEDIO_SALARIO, fechaSalida.getUTCDate() + 1));
+    salarioOrdinario = aMano ?? salarioBaseEntre(seisMeses);
+    salarioPromedio = redondear(salarioOrdinario.times(FACTOR_DECIMOS));
+    salario13 = aMano ?? salarioBaseEntre(ventanaDevengo("DECIMO_TERCERO", anio13).desde);
+    salario14 = aMano ?? salarioBaseEntre(ventanaDevengo("DECIMO_CUARTO", anio14).desde);
+    const origen = aMano
+      ? "escrito a mano"
+      : salarioOrdinario.equals(money(empleado.salarioBase))
+        ? "el salario base"
+        : "el salario base, promediado en los últimos seis meses";
+    notaPromedio =
+      `Salario ordinario mensual: ${formatCurrency(aNumero(salarioOrdinario))} (${origen}). ` +
+      `Para preaviso, cesantía y vacaciones se le suma la parte del 13.º y del 14.º mes (× 14 / 12): ${formatCurrency(aNumero(salarioPromedio))}. ` +
+      "Los décimos proporcionales van sobre el salario ordinario.";
+  } else {
+    // Lo devengado en las planillas confirmadas (también la del mes de salida, que paga
+    // sólo los días trabajados) de los seis meses anteriores al de la salida y de ese
+    // mismo mes; el promedio es por mes, no por planilla (`salarioOrdinarioPromedio`).
+    const inicioVentana = new Date(Date.UTC(fechaSalida.getUTCFullYear(), fechaSalida.getUTCMonth() - MESES_PROMEDIO_SALARIO, 1));
+    const lineas = aMano ? [] : await prisma.planillaDetalle.findMany({
+      where: {
+        empleadoId,
+        planilla: { estado: { in: ["CALCULADA", "APROBADA", "PAGADA"] }, fechaInicio: { lte: fechaSalida }, fechaFin: { gte: inicioVentana } },
+      },
+      select: { totalBruto: true, planilla: { select: { fechaInicio: true, fechaFin: true } } },
+    });
+    const promedio = salarioOrdinarioPromedio(
+      lineas.map((l) => ({ totalBruto: l.totalBruto, fechaInicio: l.planilla.fechaInicio, fechaFin: l.planilla.fechaFin })),
+      { fechaSalida, fechaIngreso: empleado.fechaIngreso },
+    );
+    // Sin planillas registradas —empleado reciente o migración— se cae al salario
+    // base, que es el único dato disponible.
+    salarioPromedio = aMano ?? (promedio.promedio.isZero() ? money(empleado.salarioBase) : promedio.promedio);
+    salario13 = salarioPromedio;
+    salario14 = salarioPromedio;
+    const mesesTexto = (m: number) => `${m.toLocaleString("es-HN", { maximumFractionDigits: 2 })} ${m === 1 ? "mes" : "meses"}`;
+    notaPromedio = aMano
+      ? `Salario promedio mensual escrito a mano: ${formatCurrency(aNumero(salarioPromedio))}.`
+      : promedio.promedio.isZero()
+        ? "No hay planillas confirmadas en los últimos seis meses: el salario promedio es el salario base del empleado."
+        : `Salario promedio: lo devengado en ${mesesTexto(promedio.meses)} de planillas confirmadas (${promedio.periodos} ${promedio.periodos === 1 ? "planilla" : "planillas"}), llevado a un mes.` +
+          (promedio.meses < MESES_PROMEDIO_SALARIO ? " Son menos de seis meses: se promedió con el tiempo que cubren; si el sistema no tiene los meses anteriores, escriba el salario a mano." : "");
+  }
+
+  // ─── Décimos proporcionales ────────────────────────────────────────────────
   // Cada décimo, el de la ventana que contiene la salida. El 14.º va de julio a junio:
   // antes se usaba el año de la salida y, para una salida de julio en adelante, se
   // calculaba el 14.º ya pagado en junio y lo de julio a la salida se perdía.
-  const anio13 = anioDecimoEnCurso("DECIMO_TERCERO", fechaSalida);
-  const anio14 = anioDecimoEnCurso("DECIMO_CUARTO", fechaSalida);
   const decimo13 = calcularDecimo({
     tipo: "DECIMO_TERCERO", anio: anio13,
     fechaIngreso: empleado.fechaIngreso, fechaSalida,
-    salarioPromedio, hasta: fechaSalida,
+    salarioPromedio: salario13, hasta: fechaSalida,
   });
   const decimo14 = calcularDecimo({
     tipo: "DECIMO_CUARTO", anio: anio14,
     fechaIngreso: empleado.fechaIngreso, fechaSalida,
-    salarioPromedio, hasta: fechaSalida,
+    salarioPromedio: salario14, hasta: fechaSalida,
   });
 
-  // Lo ya liquidado de esos décimos no se paga dos veces.
+  // Lo PAGADO de esos décimos no se paga dos veces y va en su línea. Lo sólo calculado
+  // en la pestaña Décimos no se resta: al guardar el finiquito se quita de ese cálculo,
+  // porque el finiquito lo paga. Antes se restaba también lo calculado sin pagar, en
+  // silencio y con el promedio equivocado de esa pestaña.
   const yaLiquidados = await prisma.liquidacionDecimo.findMany({
     where: {
       empleadoId,
       estado: { in: ["CALCULADA", "PAGADA"] },
       OR: [{ tipo: "DECIMO_TERCERO", anio: anio13 }, { tipo: "DECIMO_CUARTO", anio: { in: [anio14, anio14 - 1] } }],
     },
-    select: { tipo: true, anio: true, montoDevengado: true },
+    select: { id: true, tipo: true, anio: true, estado: true, montoDevengado: true },
   });
-  const pagado = (tipo: "DECIMO_TERCERO" | "DECIMO_CUARTO") =>
-    money(yaLiquidados.find((l) => l.tipo === tipo && l.anio === (tipo === "DECIMO_TERCERO" ? anio13 : anio14))?.montoDevengado ?? 0);
+  const delEnCurso = (tipo: "DECIMO_TERCERO" | "DECIMO_CUARTO") =>
+    yaLiquidados.find((l) => l.tipo === tipo && l.anio === (tipo === "DECIMO_TERCERO" ? anio13 : anio14));
+  const pagado = (tipo: "DECIMO_TERCERO" | "DECIMO_CUARTO") => {
+    const l = delEnCurso(tipo);
+    return money(l?.estado === "PAGADA" ? l.montoDevengado : 0);
+  };
+  /** Décimos en curso calculados sin pagar: el finiquito los reemplaza al guardarse. */
+  const decimosQueReemplaza = (["DECIMO_TERCERO", "DECIMO_CUARTO"] as const)
+    .map((tipo) => delEnCurso(tipo))
+    .filter((l): l is NonNullable<typeof l> => l?.estado === "CALCULADA");
   // Si sale de julio en adelante, el 14.º anterior (julio a junio) ya debió pagarse en junio.
   // Si el sistema no lo tiene, se avisa: no se suma solo porque pudo pagarse fuera.
   const catorceavoAnteriorSinRegistro =
     anio14 > fechaSalida.getUTCFullYear() &&
     empleado.fechaIngreso <= new Date(Date.UTC(anio14 - 1, 5, 30)) &&
     !yaLiquidados.some((l) => l.tipo === "DECIMO_CUARTO" && l.anio === anio14 - 1);
-
-  const pendiente13 = money(decimo13.montoDevengado).minus(pagado("DECIMO_TERCERO"));
-  const pendiente14 = money(decimo14.montoDevengado).minus(pagado("DECIMO_CUARTO"));
 
   // ─── Vacaciones ya gozadas ─────────────────────────────────────────────────
   let gozados = diasVacacionesGozados;
@@ -244,8 +305,10 @@ export async function POST(req: NextRequest) {
     esMicroempresa,
     diasVacacionesGozados: gozados,
     preavisoOtorgado,
-    decimoTerceroDevengado: pendiente13.greaterThan(0) ? pendiente13 : CERO,
-    decimoCuartoDevengado: pendiente14.greaterThan(0) ? pendiente14 : CERO,
+    decimoTerceroDevengado: decimo13.montoDevengado,
+    decimoCuartoDevengado: decimo14.montoDevengado,
+    decimoTerceroPagado: pagado("DECIMO_TERCERO"),
+    decimoCuartoPagado: pagado("DECIMO_CUARTO"),
     salariosPendientes,
     otrosAdeudos,
     deducciones,
@@ -258,6 +321,13 @@ export async function POST(req: NextRequest) {
     adelantoDecimoCuarto: suma(anticipos.adelanto14),
   });
   resultado.observaciones.unshift(notaPromedio);
+  for (const d of decimosQueReemplaza) {
+    const nombre = d.tipo === "DECIMO_TERCERO" ? "13.º" : "14.º";
+    resultado.observaciones.push(
+      `La pestaña Décimos tiene calculado, sin pagar, el ${nombre} de ${d.anio} de esta persona por ${formatCurrency(aNumero(d.montoDevengado))}: ` +
+        "no se resta aquí, y al guardar la liquidación se quita de ese cálculo, porque lo paga el finiquito."
+    );
+  }
   if (catorceavoAnteriorSinRegistro) {
     resultado.observaciones.push(
       `No hay registro del décimo cuarto mes de ${anio14 - 1} (julio de ${anio14 - 2} a junio de ${anio14 - 1}): ` +
@@ -304,6 +374,11 @@ export async function POST(req: NextRequest) {
     fechaIngreso: empleado.fechaIngreso,
     fechaSalida,
     esMicroempresa,
+    criterioSalario: criterio,
+    salarioEscritoAMano: aMano !== null,
+    /** Salario ordinario antes del × 14/12; null en el criterio del promedio devengado. */
+    salarioOrdinario: salarioOrdinario ? aNumero(salarioOrdinario) : null,
+    /** Base de preaviso, cesantía y vacaciones. */
     salarioPromedio: aNumero(salarioPromedio),
     salarioDiario: aNumero(resultado.salarioDiario),
     tiempoServicio: resultado.tiempoServicio,
@@ -359,8 +434,9 @@ export async function POST(req: NextRequest) {
         preaviso: importe("Preaviso"),
         auxilioCesantia: importe("Auxilio de cesantía"),
         vacaciones: importe("Vacaciones no gozadas"),
-        decimoTercero: importe("Décimo tercer"),
-        decimoCuarto: importe("Décimo cuarto"),
+        // Lo que el finiquito paga de cada décimo: el proporcional menos lo ya pagado.
+        decimoTercero: importe("Décimo tercer").plus(importe(CONCEPTO_PAGADO_13)),
+        decimoCuarto: importe("Décimo cuarto").plus(importe(CONCEPTO_PAGADO_14)),
         salariosPendientes: importe("Salarios pendientes"),
         otrosAdeudos: importe("Otros adeudos"),
         totalPrestaciones: resultado.totalPrestaciones,
@@ -425,6 +501,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Los décimos en curso calculados sin pagar los paga este finiquito: se quitan de
+    // la pestaña Décimos para que no se paguen dos veces. Sus adelantos quedan libres
+    // y este finiquito los toma (ya venían en `anticipos`).
+    if (decimosQueReemplaza.length > 0) {
+      const ids = decimosQueReemplaza.map((d) => d.id);
+      await liberarAnticipos(tx, { liquidacionDecimoId: { in: ids } });
+      await tx.liquidacionDecimo.deleteMany({ where: { id: { in: ids }, estado: "CALCULADA" } });
+    }
+
     // Anticipos pagados aparte: los de un borrador anterior pasan a éste, y todos los
     // considerados quedan aplicados a él (con lo que se rebajó a cada uno).
     await liberarAnticipos(tx, { empleadoId, liquidacionFinal: { estado: "BORRADOR" } });
@@ -455,7 +540,12 @@ export async function POST(req: NextRequest) {
     usuarioEmail: g.usuario.email ?? undefined,
     valorNuevo: {
       empleadoId, causa, fechaSalida, esMicroempresa,
+      criterioSalario: criterio,
+      salarioEscritoAMano: aMano ? aNumero(aMano) : undefined,
       salarioPromedio: aNumero(salarioPromedio),
+      decimosReemplazados: decimosQueReemplaza.length > 0
+        ? decimosQueReemplaza.map((d) => ({ id: d.id, tipo: d.tipo, anio: d.anio, montoDevengado: aNumero(d.montoDevengado) }))
+        : undefined,
       totalPrestaciones: respuesta.totalPrestaciones,
       totalAPagar: respuesta.totalAPagar,
     },

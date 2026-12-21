@@ -9,19 +9,24 @@
  */
 
 import Link from "next/link";
-import AvisoFueraDePlanilla, { type FueraDePlanilla } from "@/components/payroll/AvisoFueraDePlanilla";
+import AvisoFueraDePlanilla, { AvisoSinDivision, type FueraDePlanilla, type GenteSinDivision } from "@/components/payroll/AvisoFueraDePlanilla";
+import GrupoDeFilas from "@/components/payroll/GrupoDeFilas";
 import { IconoComprobante, IconoImprimir } from "@/components/payroll/IconosPlanilla";
 import EstadoBadge, { estadoDePlanilla } from "@/components/ui/EstadoBadge";
 import FilaEnlace from "@/components/ui/FilaEnlace";
 import { cn, formatCurrency } from "@/lib/utils";
-import { enCurso, rangoLegible, type AnioDePeriodos, type EstadoLista, type MesDePeriodos, type Periodo, type PlanillasPorPeriodo as Grupos, type Resumen } from "@/lib/payroll/planillas-por-periodo";
+import { enCurso, rangoLegible, type AnioDePeriodos, type EstadoLista, type MesDePeriodos, type Periodo, type PlanillaResumen, type PlanillasPorPeriodo as Grupos, type Resumen } from "@/lib/payroll/planillas-por-periodo";
 import { unirNombres } from "@/lib/payroll/lote-planillas";
+import { filasPorUnidad, type FilaDeUnidad } from "@/lib/payroll/planillas-por-unidad";
+import type { VerPor } from "@/lib/payroll/vista-planilla";
+import type { NivelesEstructura } from "@/lib/organizacion/estructura";
 import { ETIQUETA_TIPO_PLANILLA, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 
 /** Lo que falta en un período: sucursales sin planilla y personas fuera de la suya. */
 export interface FaltaEnPeriodo {
   faltan: Array<{ nombre: string; empleados: number }>;
   fuera: FueraDePlanilla[];
+  sinDivision: GenteSinDivision[];
 }
 
 /** El período en curso cuando todavía no tiene ninguna planilla. */
@@ -44,6 +49,9 @@ interface Contexto {
   /** Si el aviso de quién quedó fuera enlaza a su ficha. */
   verFichas: boolean;
   faltantes: Record<string, FaltaEnPeriodo>;
+  /** Por grupo o por sucursal; `null`, la empresa no usa sucursales dentro de los grupos. */
+  verPor: VerPor | null;
+  niveles: NivelesEstructura;
 }
 
 const ESTADOS: Array<{ estado: EstadoLista; plural: string; punto: string }> = [
@@ -85,7 +93,7 @@ function BotonGenerar({ p, children, primario = false }: { p: { tipo: string; de
 }
 
 /** Debajo de la tabla de un período: las sucursales sin planilla y quién quedó fuera de la suya. */
-function FaltaGenerar({ p, f, puedeGenerar, verFichas }: { p: Periodo; f: FaltaEnPeriodo; puedeGenerar: boolean; verFichas: boolean }) {
+function FaltaGenerar({ p, f, puedeGenerar, verFichas, nivel }: { p: Periodo; f: FaltaEnPeriodo; puedeGenerar: boolean; verFichas: boolean; nivel: string }) {
   const empleados = f.faltan.reduce((n, u) => n + u.empleados, 0);
   const frecuencia = ETIQUETA_TIPO_PLANILLA[p.tipo].toLowerCase();
   return (
@@ -98,6 +106,11 @@ function FaltaGenerar({ p, f, puedeGenerar, verFichas }: { p: Periodo; f: FaltaE
           {puedeGenerar && <BotonGenerar p={p}>{f.faltan.length === 1 ? "Generar la que falta" : `Generar las ${f.faltan.length} que faltan`}</BotonGenerar>}
         </div>
       )}
+      {f.sinDivision.map((u) => (
+        <div key={u.nombre} className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-sin-division>
+          <AvisoSinDivision u={u} frecuencia={frecuencia} nivel={nivel} verFichas={verFichas} />
+        </div>
+      ))}
       {f.fuera.map((u) => (
         <div key={u.planillaId} className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-fuera-de-planilla>
           <AvisoFueraDePlanilla u={u} frecuencia={frecuencia} verFichas={verFichas} />
@@ -136,14 +149,74 @@ function Fila({ titulo, sub, derecha, nivel = 3 }: { titulo: React.ReactNode; su
   );
 }
 
+/** Los montos de una fila, sea una planilla, una parte de ella o la suma de un grupo. */
+function Cifras({ x, fuerte = false }: { x: Pick<PlanillaResumen, "empleados" | "bruto" | "deducciones" | "neto">; fuerte?: boolean }) {
+  return (
+    <>
+      <td data-etiqueta="Empleados" className={cn("num", fuerte && "font-medium text-gray-900")}>{x.empleados}</td>
+      <td data-etiqueta="Bruto" className={cn("num", fuerte && "font-medium text-gray-900")}>{formatCurrency(x.bruto)}</td>
+      <td data-etiqueta="Deducciones" className="num text-gray-500">{formatCurrency(x.deducciones)}</td>
+      <td data-etiqueta="Neto" className={cn("num text-gray-900", fuerte ? "font-semibold" : "font-medium")}>{formatCurrency(x.neto)}</td>
+    </>
+  );
+}
+
+const VerDetalle = ({ href }: { href: string }) => <Link href={href} className="text-sm font-medium text-blue-600 hover:underline">Ver detalle</Link>;
+
 function TablaPeriodo({ p, c }: { p: Periodo; c: Contexto }) {
-  const { puedeImprimir } = c;
+  const { puedeImprimir, verPor, niveles } = c;
   const vigentes = p.planillas.filter((x) => x.estado !== "ANULADA");
   const ids = vigentes.map((x) => x.id).join(",");
   // Todas del mismo grupo: el grupo una vez arriba y, en cada fila, sólo la sucursal.
-  const partes = p.planillas.map((x) => x.alcance.split(" / "));
-  const grupo = partes.length > 1 && partes.every((ps) => ps.length > 1 && ps[0] === partes[0][0]) ? partes[0][0] : null;
-  const nombreDe = (i: number) => (grupo ? partes[i].slice(1).join(" / ") : p.planillas[i].alcance);
+  const { rotulo: grupo, bloques } = filasPorUnidad(p.planillas, verPor, {
+    todaLaEmpresa: niveles.todaLaEmpresa, sinDivision: niveles.sinDivision, divisiones: niveles.divisiones.toLowerCase(),
+  });
+  // Con algún grupo que se abre, los nombres de las filas solas se alinean con el suyo.
+  const conGrupos = bloques.some((b) => b.hijos.length > 0);
+
+  const casilla = (x: PlanillaResumen, nombre: string, grupoClave?: string) => x.estado !== "ANULADA" && (
+    <input type="checkbox" className="h-4 w-4" data-sel-planilla={x.id} data-periodo={p.clave} data-grupo={grupoClave} data-neto={String(x.neto)}
+      data-estado={x.estado} data-nombre={nombre} data-periodo-nombre={p.nombre} aria-label={`Marcar ${x.alcance}`} />
+  );
+  const filaDePlanilla = (x: PlanillaResumen, nombre: string, opc: { detalle?: string | null; sangria?: string; grupoClave?: string; marcada?: string } = {}) => (
+    <FilaEnlace key={x.id} href={`/planillas/${x.id}`} className={x.estado === "ANULADA" ? "opacity-60" : undefined}>
+      <td data-accion>{casilla(x, opc.marcada ?? nombre, opc.grupoClave)}</td>
+      <td data-titulo className="font-medium text-gray-900">
+        <span className={cn("block", opc.sangria)}>
+          <Link href={`/planillas/${x.id}`} className="hover:text-blue-700">{nombre}</Link>{" "}
+          {opc.detalle && <span className="ml-1 text-xs font-normal text-gray-500">{opc.detalle}</span>}
+        </span>
+      </td>
+      <Cifras x={x} />
+      <td data-etiqueta="Estado"><EstadoBadge valor={estadoDePlanilla(x.estado)} /></td>
+      <td data-accion className="text-right"><VerDetalle href={`/planillas/${x.id}`} /></td>
+    </FilaEnlace>
+  );
+  /**
+   * Lo que una planilla de varias sucursales paga en una: abre la planilla filtrada por ella. Se
+   * marca sola para imprimirla, sus comprobantes o el banco; con todas marcadas, es la planilla.
+   */
+  const filaDeParte = (f: Extract<FilaDeUnidad, { tipo: "parte" }>) => {
+    const { planilla: x, parte } = f;
+    const q = new URLSearchParams({ sucursalId: parte.grupoId, ...(parte.divisionId ? { divisionId: parte.divisionId } : {}) });
+    const href = `/planillas/${x.id}?${q.toString()}`;
+    return (
+      <FilaEnlace key={f.clave} href={href} className={x.estado === "ANULADA" ? "opacity-60" : undefined}>
+        <td data-accion>
+          {x.estado !== "ANULADA" && (
+            <input type="checkbox" className="h-4 w-4" data-sel-parte={f.seleccion} data-de-planilla={x.id}
+              data-neto={String(parte.neto)} data-estado={x.estado} data-nombre={f.nombre} data-periodo-nombre={p.nombre} aria-label={`Marcar ${f.nombre}, de la planilla de ${x.alcance}`} />
+          )}
+        </td>
+        <td data-titulo data-parte className="text-gray-800">
+          <span className={cn("block", f.nivel === 2 ? "sm:pl-11" : "sm:pl-5.5")}><Link href={href} className="hover:text-blue-700">{f.nombre}</Link></span>
+        </td>
+        <Cifras x={parte} />
+        <td data-etiqueta="Estado"><EstadoBadge valor={estadoDePlanilla(x.estado)} /></td>
+        <td data-accion className="text-right"><VerDetalle href={href} /></td>
+      </FilaEnlace>
+    );
+  };
   return (
     <div className="border-t border-gray-100">
       {vigentes.length > 0 && (
@@ -178,7 +251,7 @@ function TablaPeriodo({ p, c }: { p: Periodo; c: Contexto }) {
                   <input type="checkbox" className="h-4 w-4" data-sel-periodo={p.clave} aria-label={`Marcar las planillas de ${p.nombre}`} />
                 )}
               </th>
-              <th>Sucursal</th>
+              <th>{!verPor || verPor === "grupo" ? niveles.sucursal : conGrupos ? `${niveles.sucursal} y ${niveles.division.toLowerCase()}` : niveles.division}</th>
               <th className="num">Empleados</th>
               <th className="num">Bruto</th>
               <th className="num">Deducciones</th>
@@ -187,32 +260,33 @@ function TablaPeriodo({ p, c }: { p: Periodo; c: Contexto }) {
               <th><span className="sr-only">Abrir</span></th>
             </tr>
           </thead>
-          <tbody>
-            {p.planillas.map((x, i) => (
-              <FilaEnlace key={x.id} href={`/planillas/${x.id}`} className={x.estado === "ANULADA" ? "opacity-60" : undefined}>
-                <td data-accion>
-                  {x.estado !== "ANULADA" && (
-                    <input type="checkbox" className="h-4 w-4" data-sel-planilla={x.id} data-periodo={p.clave} data-neto={String(x.neto)}
-                      data-estado={x.estado} data-nombre={nombreDe(i)} data-periodo-nombre={p.nombre} aria-label={`Marcar ${x.alcance}`} />
-                  )}
-                </td>
-                <td data-titulo className="font-medium text-gray-900">
-                  <Link href={`/planillas/${x.id}`} className="hover:text-blue-700">{nombreDe(i)}</Link>
-                </td>
-                <td data-etiqueta="Empleados" className="num">{x.empleados}</td>
-                <td data-etiqueta="Bruto" className="num">{formatCurrency(x.bruto)}</td>
-                <td data-etiqueta="Deducciones" className="num text-gray-500">{formatCurrency(x.deducciones)}</td>
-                <td data-etiqueta="Neto" className="num font-medium text-gray-900">{formatCurrency(x.neto)}</td>
-                <td data-etiqueta="Estado"><EstadoBadge valor={estadoDePlanilla(x.estado)} /></td>
-                <td data-accion className="text-right">
-                  <Link href={`/planillas/${x.id}`} className="text-sm font-medium text-blue-600 hover:underline">Ver detalle</Link>
-                </td>
-              </FilaEnlace>
-            ))}
-          </tbody>
+          {bloques.map((b) => {
+            const [unica] = b.planillas;
+            if (b.hijos.length === 0) {
+              return <tbody key={b.clave}>{filaDePlanilla(unica, b.nombre, { detalle: b.detalle, sangria: conGrupos ? "sm:pl-5.5" : undefined })}</tbody>;
+            }
+            const clave = `${p.clave}|${b.clave}`;
+            const vivas = b.planillas.filter((x) => x.estado !== "ANULADA");
+            const estados = [...new Set((vivas.length ? vivas : b.planillas).map((x) => x.estado))];
+            return (
+              // La vista va en la clave: al cambiarla, cada grupo se abre o se cierra como toca en ella.
+              <GrupoDeFilas key={`${verPor}|${b.clave}`} nombre={b.nombre} detalle={b.detalle} abierto={b.abierto}
+                casilla={b.planillas.length === 1 ? casilla(unica, b.nombre) : vivas.length > 0 && (
+                  <input type="checkbox" className="h-4 w-4" data-sel-grupo={clave} aria-label={`Marcar las planillas de ${b.nombre}`} />
+                )}
+                celdas={<>
+                  <Cifras x={b.resumen} fuerte />
+                  <td data-etiqueta="Estado">{estados.length === 1 ? <EstadoBadge valor={estadoDePlanilla(estados[0])} /> : <EstadosDe r={b.resumen} />}</td>
+                  <td data-accion className="text-right">{b.planillas.length === 1 && <VerDetalle href={`/planillas/${unica.id}`} />}</td>
+                </>}>
+                {b.hijos.map((h) => (h.tipo === "parte" ? filaDeParte(h)
+                  : filaDePlanilla(h.planilla, h.nombre, { sangria: "sm:pl-5.5", grupoClave: clave, marcada: `${b.nombre} / ${h.nombre}` })))}
+              </GrupoDeFilas>
+            );
+          })}
         </table>
       </div>
-      {c.faltantes[p.clave] && <FaltaGenerar p={p} f={c.faltantes[p.clave]} puedeGenerar={c.puedeGenerar} verFichas={c.verFichas} />}
+      {c.faltantes[p.clave] && <FaltaGenerar p={p} f={c.faltantes[p.clave]} puedeGenerar={c.puedeGenerar} verFichas={c.verFichas} nivel={niveles.division.toLowerCase()} />}
     </div>
   );
 }
@@ -283,7 +357,7 @@ function HuecoDelPeriodo({ g, puedeGenerar }: { g: PeriodoSinGenerar; puedeGener
   );
 }
 
-export default function PlanillasPorPeriodo({ grupos, hoy, puedeImprimir, puedeGenerar = false, verFichas = false, faltantes = {}, sinGenerar = null }: {
+export default function PlanillasPorPeriodo({ grupos, hoy, puedeImprimir, puedeGenerar = false, verFichas = false, faltantes = {}, sinGenerar = null, verPor, niveles }: {
   grupos: Grupos;
   hoy: string;
   puedeImprimir: boolean;
@@ -292,10 +366,12 @@ export default function PlanillasPorPeriodo({ grupos, hoy, puedeImprimir, puedeG
   /** Por clave de período (`claveDePeriodo`): sólo los del mes más reciente. */
   faltantes?: Record<string, FaltaEnPeriodo>;
   sinGenerar?: PeriodoSinGenerar | null;
+  verPor: VerPor | null;
+  niveles: NivelesEstructura;
 }) {
   const { reciente, anteriores, anios } = grupos;
   if (!reciente && !sinGenerar) return null;
-  const c: Contexto = { hoy, puedeImprimir, puedeGenerar, verFichas, faltantes };
+  const c: Contexto = { hoy, puedeImprimir, puedeGenerar, verFichas, faltantes, verPor, niveles };
   const esteMes = hoy.slice(0, 7);
   // El hueco va con su mes: arriba del mes más reciente si es el mismo; si no, en una
   // sección propia antes o después de él, según cuál sea más reciente.

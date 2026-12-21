@@ -37,6 +37,36 @@ function Personas({ personas, verFichas }: { personas: PersonaFuera[]; verFichas
   );
 }
 
+/** Gente sin sucursal en un grupo que sí las usa: mientras no tenga una, ninguna planilla por sucursal la paga. */
+export interface GenteSinDivision {
+  /** El grupo. */
+  nombre: string;
+  empleados: number;
+  personas: PersonaFuera[];
+}
+
+export function AvisoSinDivision({ u, frecuencia, nivel, verFichas }: {
+  u: GenteSinDivision;
+  frecuencia: string;
+  /** «sucursal» o «división». */
+  nivel: string;
+  verFichas: boolean;
+}) {
+  const una = u.empleados === 1;
+  return (
+    <>
+      <p>
+        <span className="font-semibold">{u.nombre}:</span>{" "}
+        {una ? "1 empleado" : `${u.empleados} empleados`} de planilla {frecuencia} no {una ? "tiene" : "tienen"} {nivel} asignada, y no {una ? "entra" : "entran"} en ninguna planilla de este período.
+      </p>
+      <Personas personas={u.personas} verFichas={verFichas} />
+      <p className="mt-1.5">
+        En su ficha, {una ? "páselo" : "páselos"} a un departamento de la {nivel} que {una ? "le" : "les"} toca. Si todo el departamento es de una {nivel}, asígnesela al departamento en Configuración, Organización. Después genere la planilla de esa {nivel} o, si ya existe, recalcúlela.
+      </p>
+    </>
+  );
+}
+
 export default function AvisoFueraDePlanilla({ u, frecuencia, verFichas }: { u: FueraDePlanilla; frecuencia: string; verFichas: boolean }) {
   const entran = u.personas.filter((p) => !p.sinDias);
   const sinDias = u.personas.filter((p) => p.sinDias);

@@ -9,7 +9,7 @@ import {
   calcularDecimo,
   aplicarFiscalidadDecimo,
   ventanaDevengo,
-  salarioPromedioPonderado,
+  salarioBasePromedio,
 } from "@/lib/payroll/decimos";
 import { cargarParametrosLegales } from "@/lib/payroll/parametros-bd";
 import { money, CERO, type Money } from "@/lib/payroll/money";
@@ -27,8 +27,6 @@ const schemaCalcular = z.object({
   /** Corte del devengo; por defecto el fin de la ventana. */
   hasta: z.coerce.date().optional(),
 });
-
-const MS_DIA = 24 * 60 * 60 * 1000;
 
 // ─── GET: consulta del acumulado ───────────────────────────────────────────────
 
@@ -87,12 +85,27 @@ export async function POST(req: NextRequest) {
         orderBy: { fechaCambio: "asc" },
         select: { salarioAnterior: true, salarioNuevo: true, fechaCambio: true },
       },
+      // Un finiquito vigente con salida dentro de la ventana ya pagó este décimo.
+      liquidacionesFinales: {
+        where: { estado: { not: "ANULADA" }, fechaSalida: { gte: ventana.desde, lte: ventana.hasta } },
+        select: { fechaSalida: true },
+      },
     },
   });
 
   if (empleados.length === 0) {
     return NextResponse.json({ error: "No hay empleados con servicio en el período" }, { status: 400 });
   }
+
+  // Quien salió con liquidación final dentro de la ventana ya cobró en ella el
+  // proporcional de este décimo: calcularlo aquí otra vez lo pagaba dos veces. Si
+  // después volvió a ingresar, sólo se excluye si el finiquito es de esta relación
+  // (salida en o después del ingreso actual).
+  const yaEnFiniquito = new Set(
+    empleados
+      .filter((e) => e.liquidacionesFinales.some((l) => l.fechaSalida >= e.fechaIngreso))
+      .map((e) => e.id)
+  );
 
   // Salario mínimo vigente: base del techo exento de ISR.
   const salMin = await prisma.salarioMinimo.findFirst({
@@ -133,9 +146,11 @@ export async function POST(req: NextRequest) {
   const repartos = new Map<string, ReturnType<typeof repartirAnticipos> & { considerados: { id: string }[] }>();
 
   for (const emp of empleados) {
-    // Salario promedio PONDERADO por los días de vigencia de cada importe: un
-    // aumento en el último mes no debe inflar el décimo entero.
-    const salarioPromedio = promedioDelPeriodo(emp, ventana);
+    if (yaEnFiniquito.has(emp.id)) continue;
+    // Salario promedio PONDERADO por los días de vigencia de cada importe, sólo en
+    // los días que trabajó dentro de la ventana: un aumento en el último mes no debe
+    // inflar el décimo entero, ni los meses antes del ingreso contar como salario 0.
+    const salarioPromedio = promedioDelPeriodo(emp, ventana, hasta);
 
     const devengo = calcularDecimo({
       tipo,
@@ -189,7 +204,14 @@ export async function POST(req: NextRequest) {
   }
 
   if (filas.length === 0) {
-    return NextResponse.json({ error: "Ningún empleado devengó días en el período" }, { status: 400 });
+    return NextResponse.json(
+      {
+        error: yaEnFiniquito.size > 0
+          ? `Ningún empleado devengó días en el período fuera de los ${yaEnFiniquito.size} que ya lo cobraron en su liquidación final`
+          : "Ningún empleado devengó días en el período",
+      },
+      { status: 400 }
+    );
   }
 
   // Recalcular sustituye la liquidación anterior del mismo año y tipo, salvo la
@@ -204,11 +226,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Se reemplaza lo calculado (sin pagar) de los recalculados y de los que ya lo
+  // cobraron en su finiquito: a éstos no les queda nada que pagar aquí.
+  const reemplazados = [...filas.map((f) => f.empleadoId), ...yaEnFiniquito];
   await prisma.$transaction(async (tx) => {
     // Los adelantos que tenía la liquidación que se reemplaza vuelven a quedar libres…
-    await liberarAnticipos(tx, { liquidacionDecimo: { anio, tipo, estado: "CALCULADA", empleadoId: { in: filas.map((f) => f.empleadoId) } } });
+    await liberarAnticipos(tx, { liquidacionDecimo: { anio, tipo, estado: "CALCULADA", empleadoId: { in: reemplazados } } });
     await tx.liquidacionDecimo.deleteMany({
-      where: { anio, tipo, estado: "CALCULADA", empleadoId: { in: filas.map((f) => f.empleadoId) } },
+      where: { anio, tipo, estado: "CALCULADA", empleadoId: { in: reemplazados } },
     });
     await tx.liquidacionDecimo.createMany({ data: filas });
     // …y se aplican a la nueva.
@@ -234,6 +259,7 @@ export async function POST(req: NextRequest) {
     valorNuevo: {
       tipo, anio, sucursalId: sucursalId ?? null,
       empleados: filas.length,
+      yaEnFiniquito: yaEnFiniquito.size,
       totalDevengado, totalIsr, totalAdelantos,
     },
     ip,
@@ -245,6 +271,8 @@ export async function POST(req: NextRequest) {
       tipo,
       anio,
       empleados: filas.length,
+      /** Personas que no entran porque su liquidación final ya pagó este décimo. */
+      yaEnFiniquito: yaEnFiniquito.size,
       totalDevengado: totalDevengado.toFixed(2),
       totalIsr: totalIsr.toFixed(2),
       totalAdelantos: totalAdelantos.toFixed(2),
@@ -324,35 +352,25 @@ export async function PATCH(req: NextRequest) {
 
 /**
  * Salario promedio del período, ponderado por los días de vigencia de cada
- * importe según el historial de cambios salariales.
+ * importe según el historial de cambios salariales, sólo en los días que la persona
+ * trabajó dentro de la ventana (del ingreso, o del inicio de la ventana, a la salida o
+ * al corte). Ver `salarioBasePromedio`.
  *
- * Sin historial en la ventana, el salario actual estuvo vigente todo el tiempo.
+ * Sin historial en ese tramo, el salario actual estuvo vigente todo el tiempo.
  */
 function promedioDelPeriodo(
   emp: {
     salarioBase: Prisma.Decimal;
+    fechaIngreso: Date;
+    fechaSalida: Date | null;
     historialSalarios: { salarioAnterior: Prisma.Decimal; salarioNuevo: Prisma.Decimal; fechaCambio: Date }[];
   },
-  ventana: { desde: Date; hasta: Date }
+  ventana: { desde: Date; hasta: Date },
+  corte?: Date
 ): Money {
-  if (emp.historialSalarios.length === 0) return money(emp.salarioBase);
-
-  const tramos: { salario: Prisma.Decimal; dias: number }[] = [];
-  let cursor = ventana.desde;
-
-  for (const h of emp.historialSalarios) {
-    const dias = Math.max(0, Math.floor((h.fechaCambio.getTime() - cursor.getTime()) / MS_DIA));
-    if (dias > 0) tramos.push({ salario: h.salarioAnterior, dias });
-    cursor = h.fechaCambio;
-  }
-
-  // Último tramo: del último cambio al fin de la ventana.
-  const diasFinales = Math.max(
-    0,
-    Math.floor((ventana.hasta.getTime() - cursor.getTime()) / MS_DIA) + 1
-  );
-  if (diasFinales > 0) tramos.push({ salario: emp.salarioBase, dias: diasFinales });
-
-  const promedio = salarioPromedioPonderado(tramos);
-  return promedio.isZero() ? money(emp.salarioBase) : promedio;
+  const desde = emp.fechaIngreso > ventana.desde ? emp.fechaIngreso : ventana.desde;
+  let hasta = ventana.hasta;
+  if (emp.fechaSalida && emp.fechaSalida < hasta) hasta = emp.fechaSalida;
+  if (corte && corte < hasta) hasta = corte;
+  return salarioBasePromedio(emp.salarioBase, emp.historialSalarios, desde, hasta);
 }

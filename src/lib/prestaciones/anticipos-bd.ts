@@ -28,8 +28,9 @@ export interface AnticiposDeLiquidacion {
 }
 
 /**
- * Lo que una liquidación final puede rebajar: los anticipos VIGENTES del empleado y los
- * que ya se habían aplicado a un BORRADOR suyo anterior (al guardar el nuevo, pasan a él).
+ * Lo que una liquidación final puede rebajar: los anticipos VIGENTES del empleado, los
+ * que ya se habían aplicado a un BORRADOR suyo anterior (al guardar el nuevo, pasan a él)
+ * y los aplicados a un décimo suyo calculado sin pagar (el finiquito lo reemplaza).
  * Los adelantos, sólo los del décimo en curso: el 13.º del año de salida y el 14.º cuya
  * ventana contiene la salida.
  */
@@ -44,6 +45,7 @@ export async function anticiposParaLiquidacion(
       OR: [
         { estado: "VIGENTE" },
         { estado: "APLICADO", liquidacionFinal: { estado: "BORRADOR" } },
+        { estado: "APLICADO", liquidacionDecimo: { estado: "CALCULADA" } },
       ],
     },
     select: SELECT_ANTICIPO,

@@ -7,9 +7,10 @@
  *
  *   GET                                → los grupos del alcance, con cuántos empleados
  *                                        cobran en quincenal y en mensual, y las columnas
- *   POST { grupoId, mes, quincena, frecuencias, columnas, conMontos, horasExtra, diasTrabajados, recordar }
+ *   POST { grupoId, mes, quincena, frecuencias, columnas, montos, anteriores, horasExtra, diasTrabajados, recordar }
  *                                      → el .xlsx. La hoja quincenal es de esa quincena y la
- *                                        mensual, del mes completo.
+ *                                        mensual, del mes completo. Con `montos` = ANTERIOR, cada
+ *                                        hoja sale llena con lo importado para `anteriores[tipo]`.
  *
  * Con la estructura de grupos, el grupo es la `Sucursal` y cada sucursal de la hoja, una
  * `Division`. Sin divisiones, el grupo es la `Empresa` y cada sección, una `Sucursal`.
@@ -23,7 +24,8 @@ import { conAlcance, filtroSucursales } from "@/lib/auth/alcance";
 import { audit, getClientInfo } from "@/lib/audit";
 import { parsearBody, zId } from "@/lib/http/validar";
 import { cabecerasXlsx } from "@/lib/importacion/xlsx";
-import { cargarDeduccionesDelPeriodo, cargarTiposMatriz, estadosDelPeriodo, etiquetaTipo, totalDeCelda } from "@/lib/importacion/montos-periodo";
+import { cargarTiposMatriz, etiquetaTipo, totalDeCelda } from "@/lib/importacion/montos-periodo";
+import { ORIGENES_MONTOS, cargarMontosDelArchivo, errorDeAnterior, zAnterior } from "@/lib/importacion/montos-anteriores";
 import {
   MAX_EMPLEADOS_FORMATO,
   SIN_PII_FORMATO,
@@ -55,7 +57,9 @@ const schema = z.object({
   quincena: z.union([z.literal(1), z.literal(2)]),
   frecuencias: z.array(z.enum(FRECUENCIAS)).min(1, "Marque al menos una planilla: quincenal o mensual.").max(2),
   columnas: z.array(z.string().trim().min(1).max(30)).max(100),
-  conMontos: z.boolean().default(true),
+  montos: z.enum(ORIGENES_MONTOS).default("PERIODO"),
+  /** De qué período se llena cada hoja; la que no viene sale con lo que ya hay en el suyo. */
+  anteriores: z.object({ QUINCENAL: zAnterior.optional(), MENSUAL: zAnterior.optional() }).default({}),
   horasExtra: z.boolean().default(false),
   diasTrabajados: z.boolean().default(true),
   recordar: z.boolean().default(false),
@@ -157,6 +161,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Elija al menos una columna de deducción, los días trabajados o las horas extra." }, { status: 400 });
   }
 
+  const conMontos = b.montos !== "BLANCO";
+  if (b.montos === "ANTERIOR") {
+    const elegidos = b.frecuencias.filter((f) => b.anteriores[f]);
+    const error = elegidos.length
+      ? elegidos.map((f) => errorDeAnterior(b.anteriores[f], periodoDeHojaGrupo(f, b.mes, b.quincena))).find(Boolean)
+      : errorDeAnterior(null, periodoDeHojaGrupo("QUINCENAL", b.mes, b.quincena));
+    if (error) return NextResponse.json({ error }, { status: 400 });
+  }
+
   const [conDivisiones, jerarquia, tipos] = await Promise.all([divisionesHabilitadas(prisma), jerarquiaNominaHabilitada(prisma), cargarTiposMatriz(prisma)]);
   const porCodigo = new Map(tipos.map((t) => [t.codigo, t]));
   const desconocida = b.columnas.find((c) => !porCodigo.has(c));
@@ -195,20 +208,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `El grupo tiene más de ${MAX_EMPLEADOS_FORMATO} empleados: use el formato por sucursal.` }, { status: 413 });
   }
 
-  const hojas: Array<HojaGrupo & { filas: number }> = [];
+  const hojas: Array<HojaGrupo & { filas: number; montosTraidos: number }> = [];
   for (const tipo of FRECUENCIAS) {
     if (!b.frecuencias.includes(tipo)) continue;
     const deEsta = empleados.filter((e) => e.tipoPlanilla === tipo);
     if (!deEsta.length) continue;
     const periodo = periodoDeHojaGrupo(tipo, b.mes, b.quincena);
     const ids = deEsta.map((e) => e.id);
-    const estados = b.conMontos
-      ? estadosDelPeriodo(await cargarDeduccionesDelPeriodo(prisma, ids, columnas.map((t) => t.id), periodo), periodo)
-      : new Map();
+    const anterior = b.montos === "ANTERIOR" ? b.anteriores[tipo] ?? null : null;
+    const { estados, traidos } = await cargarMontosDelArchivo(prisma, ids, columnas.map((t) => t.id), periodo, b.montos, anterior);
     // Las horas de hoy: lo fijado para el período o, si no hay, lo que suman los marcajes.
-    const horasHoy = b.horasExtra && b.conMontos ? await cargarHorasDelPeriodo(prisma, ids, periodo) : null;
+    const horasHoy = b.horasExtra && conMontos ? await cargarHorasDelPeriodo(prisma, ids, periodo) : null;
     // Los días de hoy: los escritos para el período o, si no hay, sus días con derecho a salario.
-    const diasHoy = b.diasTrabajados && b.conMontos ? await cargarDiasFijados(prisma, ids, periodo.desde, periodo.hasta) : null;
+    const diasHoy = b.diasTrabajados && conMontos ? await cargarDiasFijados(prisma, ids, periodo.desde, periodo.hasta) : null;
     const porId = new Map(deEsta.map((e) => [e.id, e]));
     const secciones: SeccionFormato[] = unidades
       .map((u) => ({
@@ -229,6 +241,8 @@ export async function POST(req: NextRequest) {
       },
       horas: (empleadoId, recargo) => (horasHoy ? horasEnCelda(horasHoy.fijadas.get(empleadoId), horasHoy.marcajes.get(empleadoId), recargo) || null : null),
       dias: (empleadoId) => (diasHoy ? diasHoy.get(empleadoId) ?? diasPorOmision(porId.get(empleadoId)!, periodo) : null),
+      traidos: anterior ? { de: { tipo, ...anterior }, celda: (empleadoId, tipoId) => traidos.has(`${empleadoId}|${tipoId}`) } : null,
+      montosTraidos: traidos.size,
     });
   }
   if (!hojas.length) {
@@ -257,8 +271,8 @@ export async function POST(req: NextRequest) {
     usuarioId: g.usuario.id, usuarioEmail: g.usuario.email ?? undefined,
     valorNuevo: {
       formato: "captura por grupo", grupo,
-      hojas: hojas.map((h) => ({ periodo: h.periodo, sucursales: h.secciones.length, filas: h.filas })),
-      conMontos: b.conMontos, horasExtra: b.horasExtra, diasTrabajados: b.diasTrabajados, columnas: columnas.map((t) => t.codigo), incluyePII: true, alcance: g.usuario.alcance ?? "TODO",
+      hojas: hojas.map((h) => ({ periodo: h.periodo, sucursales: h.secciones.length, filas: h.filas, ...(h.traidos ? { traidosDe: h.traidos.de, montosTraidos: h.montosTraidos } : {}) })),
+      montos: b.montos, horasExtra: b.horasExtra, diasTrabajados: b.diasTrabajados, columnas: columnas.map((t) => t.codigo), incluyePII: true, alcance: g.usuario.alcance ?? "TODO",
     },
     ip, userAgent,
   });

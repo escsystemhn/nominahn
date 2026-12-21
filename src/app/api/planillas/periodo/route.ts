@@ -17,8 +17,8 @@ import { alcanceCubreUnidad } from "@/lib/payroll/alcance-planilla";
 import { faltantesDelPeriodo } from "@/lib/payroll/faltantes-periodo-bd";
 import { nombresDeUnidades } from "@/lib/payroll/lote-planillas";
 import { esFechaIso, etiquetaPeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
-import { divisionesHabilitadas } from "@/lib/organizacion/estructura-bd";
-import { filtroDetallesOrg, filtroEmpleadosOrg, normalizarAlcance } from "@/lib/organizacion/estructura";
+import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
+import { etiquetasNiveles, filtroDetallesOrg, filtroEmpleadosOrg, normalizarAlcance } from "@/lib/organizacion/estructura";
 
 const DIA = 86_400_000;
 
@@ -61,6 +61,8 @@ export async function GET(req: NextRequest) {
       nombre: nombresFaltan[i], empleados: u.empleados,
       puedeGenerar: alcanceCubreUnidad(g.usuario, { sucursalId: u.sucursalId, departamentoId: null }),
     })),
+    sinDivision: r.sinDivision.map((u) => ({ nombre: u.grupo, empleados: u.empleados, personas: u.personas })),
+    nivel: etiquetasNiveles(await jerarquiaNominaHabilitada(prisma)).division.toLowerCase(),
     fuera: r.fuera.map((u, i) => ({ nombre: nombresFuera[i], empleados: u.empleados, personas: u.personas, planillaId: u.planilla!.id, estado: u.planilla!.estado, reabrible: u.reabrible })),
     generadas: r.planillas
       .map((p) => ({ id: p.id, nombre: nombrePlanilla(p), estado: p.estado }))

@@ -107,7 +107,32 @@ export interface InformeValidacion {
   tiposExistentes?: Array<{ codigo: string; etiqueta: string }>;
   /** Montos del período: lo que suma cada columna, para cuadrarlo contra la hoja original. */
   totalesColumnas?: TotalColumna[];
+  /** Montos del período: el archivo se descargó para otro período que el elegido. */
+  otroPeriodo?: ArchivoOtroPeriodo;
 }
+
+/**
+ * El archivo de una quincena que se sube eligiendo otra (2026-12-21): de cuál es, a cuál se
+ * está aplicando y si se toman los días trabajados y las horas extra que traía.
+ */
+export interface ArchivoOtroPeriodo {
+  /** «de la 1.ª quincena de diciembre de 2026». */
+  delArchivo: string;
+  /** «a la 2.ª quincena de diciembre de 2026»: el elegido al subirlo. */
+  elegido: string;
+  /** El formato por grupo se puede aplicar a sus propios períodos o al elegido; los demás, siempre al elegido. */
+  porGrupo: boolean;
+  destino: DestinoArchivo;
+  /** El libro por grupo: a qué período iría cada hoja si se usa para el elegido. */
+  hojas: Array<{ hoja: string; suyo: string; destino: string }>;
+  /** Se toman también sus días, sus horas extra y su base del RAP. */
+  conPropios: boolean;
+  /** Personas con días, horas extra o base del RAP de aquel período. */
+  propios: { dias: number; horas: number; base: number };
+}
+
+/** SUYO: cada hoja, a su período. ELEGIDO: el libro se usa para el período elegido. */
+export type DestinoArchivo = "SUYO" | "ELEGIDO";
 
 /**
  * Totales de control: lo que suma una columna de deducción en las filas de empleados del

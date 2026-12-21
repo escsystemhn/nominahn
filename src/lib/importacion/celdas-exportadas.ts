@@ -5,8 +5,12 @@
  * llega vacía se borró a propósito. Puro: lo usan el lector del libro y el validador.
  */
 
-/** `${código del empleado en minúsculas}|${columna}` → lo que traía la celda. */
-export type CeldasExportadas = Map<string, number>;
+/**
+ * `${código del empleado en minúsculas}|${columna}` → lo que traía la celda. `traidas`: las que
+ * se llenaron con el monto de un período anterior (`montos-anteriores.ts`): al descargarse
+ * todavía no estaban en el sistema.
+ */
+export type CeldasExportadas = Map<string, number> & { traidas?: ReadonlySet<string> };
 
 /** La columna es el código del tipo de deducción, el del recargo («HE-25») o el de los días («DIAS»). */
 export const claveExportada = (codigoEmpleado: string, columna: string) => `${codigoEmpleado.trim().toLowerCase()}|${columna}`;

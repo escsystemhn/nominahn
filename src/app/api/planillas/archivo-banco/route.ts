@@ -8,6 +8,9 @@
  * Mismas reglas que el de una planilla (`/api/planillas/[id]/archivo-banco`): sólo entran
  * las aprobadas o pagadas, lo genera quien registra el pago y hay que alcanzar a todas
  * sus personas. Las marcadas que no están aprobadas se dicen en los avisos.
+ *
+ * En `ids`, una planilla o una sola sucursal de una planilla de todo el grupo (2026-12-21,
+ * `seleccion-planillas.ts`): entonces entra sólo su gente.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -18,16 +21,17 @@ import { audit, getClientInfo } from "@/lib/audit";
 import { nombreCompleto, hoyHN } from "@/lib/utils";
 import { generarArchivoBanco } from "@/lib/payroll/archivo-banco";
 import { aFormato } from "@/lib/payroll/archivo-banco-bd";
+import { filtroDeSeleccion, leerSeleccion, planillasDe } from "@/lib/payroll/seleccion-planillas";
 
-const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const MAXIMO = 300;
 
 export async function GET(req: NextRequest) {
   const g = await requerirPermiso("planillas.pagar");
   if (!g.ok) return g.response;
   const sp = new URL(req.url).searchParams;
-  const ids = [...new Set((sp.get("ids") ?? "").split(",").map((s) => s.trim()).filter(Boolean))];
-  if (ids.length === 0 || ids.length > MAXIMO || !ids.every((x) => ID.test(x))) {
+  const { piezas, invalidas } = leerSeleccion(sp.get("ids"));
+  const ids = planillasDe(piezas);
+  if (piezas.length === 0 || piezas.length > MAXIMO || invalidas > 0) {
     return NextResponse.json({ error: `Marque entre 1 y ${MAXIMO} planillas.` }, { status: 400 });
   }
   const formatoId = sp.get("formatoId");
@@ -47,6 +51,7 @@ export async function GET(req: NextRequest) {
         id: true, tipo: true, estado: true, fechaFin: true, fechaPago: true,
         division: { select: { nombre: true } }, sucursal: { select: { nombre: true } },
         detalles: {
+          where: filtroDeSeleccion(piezas),
           select: {
             salarioNeto: true,
             empleado: { select: { codigo: true, identidad: true, banco: true, cuentaBancaria: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true } },
@@ -105,7 +110,8 @@ export async function GET(req: NextRequest) {
     registroId: `banco-lote:${pagables.length}`,
     usuarioId: g.usuario.id,
     usuarioEmail: g.usuario.email ?? undefined,
-    valorNuevo: { archivo: "banco", formato: formato.nombre, planillas: pagables.map((p) => p.id), incluidos: r.incluidos, total: r.total, excluidos: r.excluidos.length },
+    valorNuevo: { archivo: "banco", formato: formato.nombre, planillas: pagables.map((p) => p.id),
+      ...(piezas.some((x) => x.parte) ? { partes: piezas.filter((x) => x.parte).map((x) => x.clave) } : {}), incluidos: r.incluidos, total: r.total, excluidos: r.excluidos.length },
     ip,
     userAgent,
   });

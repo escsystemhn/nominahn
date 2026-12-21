@@ -152,6 +152,14 @@ export interface DatosFormato {
   horas?: ((empleadoId: string, recargo: ClaveRecargo) => number | null) | null;
   /** Con los días trabajados: los de hoy de cada empleado (null, vacía). Sin esto, no lleva la columna. */
   dias?: ((empleadoId: string) => number | null) | null;
+  /** Los montos que vienen de un período anterior (`montos-anteriores.ts`): van en amarillo. */
+  traidos?: MontosTraidos | null;
+}
+
+/** De qué período se trajeron montos, y si una celda es de esas. */
+export interface MontosTraidos {
+  de: Pick<PeriodoPlanilla, "tipo" | "desde" | "hasta">;
+  celda: (empleadoId: string, tipoId: string) => boolean;
 }
 
 /** «Pagsa SPS / Ñ» → «Pagsa-SPS-N»: para el nombre del archivo, sin tildes ni espacios. */
@@ -202,6 +210,8 @@ const CABECERA_GRUPO = "FFBFD8E4";
 /** Las horas extra, en otro tono: no son Lempiras. */
 const CABECERA_HORAS = "FFF6E7C8";
 const CELDA_HORAS = "FFFFFAF0";
+/** Un monto traído de un período anterior: todavía no está en el sistema. */
+export const CELDA_TRAIDA = "FFFFF3B0";
 const HORAS = '#,##0.00;-#,##0.00;"-"';
 const TINTA = "FF1F2937";
 /** Columnas fijas antes de los montos: código y nombre. */
@@ -258,10 +268,12 @@ export async function construirFormato(d: DatosFormato): Promise<Uint8Array> {
     horas: d.horas ?? null,
     dias: d.dias ?? null,
     diasTope: diasDelTipo(d.periodo.tipo),
+    periodo: d.periodo,
+    traidos: d.traidos ?? null,
     exportado,
   });
   agregarInstrucciones(libro, notasFormato(d));
-  escribirExportado(libro, exportado);
+  escribirExportado(libro, exportado, d.periodo);
   return new Uint8Array(await libro.xlsx.writeBuffer());
 }
 
@@ -288,6 +300,8 @@ export interface HojaGrupo {
   horas?: DatosFormato["horas"];
   /** Los días de hoy de cada empleado; sólo se usa si el libro lleva días trabajados. */
   dias?: DatosFormato["dias"];
+  /** Los montos que vienen de un período anterior. */
+  traidos?: MontosTraidos | null;
 }
 
 export interface DatosFormatoGrupo {
@@ -322,6 +336,8 @@ export async function construirFormatoGrupo(d: DatosFormatoGrupo): Promise<Uint8
       horas: d.conHoras ? (h.horas ?? (() => null)) : null,
       dias: d.conDias ? (h.dias ?? (() => null)) : null,
       diasTope: diasDelTipo(h.periodo.tipo),
+      periodo: h.periodo,
+      traidos: h.traidos ?? null,
       exportado,
     });
   }
@@ -349,6 +365,8 @@ interface HojaAEscribir {
   dias: DatosFormato["dias"] | null;
   /** Lo más que se puede escribir en días: 30, 15 o 7. */
   diasTope: number;
+  periodo: PeriodoPlanilla;
+  traidos: MontosTraidos | null;
   /** Aquí se anota lo que trae cada celda con algo: va a la hoja oculta `HOJA_EXPORTADO`. */
   exportado: CeldaExportada[];
 }
@@ -443,6 +461,9 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
     });
   });
 
+  /** Cuántas celdas vienen de un período anterior: lo dice la quinta fila del título. */
+  let traidas = 0;
+
   /** Fila de total: SUBTOTAL(9) para que un total mayor no cuente dos veces los subtotales de adentro. */
   const filaTotal = (fila: number, texto: string, desde: number, estilo: Pick<Partial<ExcelJS.Style>, "fill" | "border">) => {
     const total = hoja.getRow(fila);
@@ -522,9 +543,14 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           const celda = fila.getCell(DED + i);
           const m = h.monto(e.id, t.id);
           celda.value = m && !m.isZero() ? Number(m.toFixed(2)) : null;
-          if (typeof celda.value === "number") h.exportado.push({ hoja: h.nombre, codigo: e.codigo, columna: t.codigo, valor: celda.value });
+          const traida = typeof celda.value === "number" && !!h.traidos?.celda(e.id, t.id);
+          if (typeof celda.value === "number") h.exportado.push({ hoja: h.nombre, codigo: e.codigo, columna: t.codigo, valor: celda.value, ...(traida ? { traida } : {}) });
           celda.numFmt = MONTO;
           celda.border = BORDES;
+          if (traida) {
+            celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: CELDA_TRAIDA } };
+            traidas++;
+          }
           // Sólo los montos se pueden escribir con la hoja protegida.
           celda.protection = { locked: false };
           celda.dataValidation = {
@@ -577,6 +603,14 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
     });
   }
 
+  if (h.traidos) {
+    const de = frasePeriodo(h.traidos.de, "de");
+    titulo(5, traidas
+      ? `En amarillo, ${traidas === 1 ? "1 monto traído" : `${traidas} montos traídos`} ${de}: todavía no ${traidas === 1 ? "está" : "están"} ${frasePeriodo(h.periodo, "en")}. ${traidas === 1 ? "Entra" : "Entran"} al importar este archivo; cambie o borre lo que ya no aplique.`
+      : `No había montos que traer ${de}: el archivo sale con lo que ya hay ${frasePeriodo(h.periodo, "en")}.`, { bold: true, size: 9 });
+    if (traidas) hoja.getCell(5, 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: CELDA_TRAIDA } };
+  }
+
   // Protegida SIN contraseña: evita cambiar un código por descuido; Revisar → Desproteger hoja la quita.
   await hoja.protect("", {
     selectLockedCells: true, selectUnlockedCells: true, formatColumns: true, formatRows: true, formatCells: false,
@@ -584,10 +618,19 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
   });
 }
 
-export function notasFormato(d: Pick<DatosFormato, "periodo" | "sucursal" | "columnas" | "horas" | "dias">): string[] {
+/** Lo que dicen las instrucciones de los montos traídos de un período anterior (también la lista por empleado). */
+export function notasTraidos(de: MontosTraidos["de"], periodo: PeriodoPlanilla): string[] {
+  return [
+    `Los montos en amarillo vienen ${frasePeriodo(de, "de")} (${rangoPeriodo(de.desde, de.hasta)}) y todavía NO están ${frasePeriodo(periodo, "en")}: entran cuando importe este archivo. Deje los que se repiten, cambie los que varían y borre los que ya no apliquen. Lo que se cobró ${frasePeriodo(de, "en")} no cambia.`,
+    "De ese período sólo vienen los montos que se escribieron o importaron. Lo de cada planilla y las cuotas de préstamos salen con lo que toca ahora, y los días trabajados y las horas extra son los del período nuevo.",
+  ];
+}
+
+export function notasFormato(d: Pick<DatosFormato, "periodo" | "sucursal" | "columnas" | "horas" | "dias" | "traidos">): string[] {
   return [
     `${queLleva(!!d.horas, !!d.dias)} de ${d.sucursal} ${frasePeriodo(d.periodo, "de")}, ${rangoPeriodo(d.periodo.desde, d.periodo.hasta)}.`,
     "Escriba las cantidades en la hoja Deducciones y súbala en Deducciones → Importar → Montos del período, eligiendo el mismo período. Antes de aplicar verá qué cambia.",
+    ...(d.traidos ? notasTraidos(d.traidos.de, d.periodo) : []),
     ...notasComunes(d.columnas, !!d.horas, false, d.dias ? d.periodo.tipo : null),
   ];
 }
@@ -597,7 +640,9 @@ export function notasFormatoGrupo(d: Pick<DatosFormatoGrupo, "grupo" | "columnas
   return [
     `${queLleva(d.conHoras, !!d.conDias)} del grupo ${d.grupo}, una hoja por tipo de planilla: ${hojas.join("; ")}.`,
     "En cada hoja van las sucursales del grupo una debajo de otra, cada una con sus departamentos, su total y, al final, el total del grupo.",
-    "Escriba las cantidades y suba el libro COMPLETO en Deducciones → Importar → Montos del período. Cada hoja se aplica a su propio período: el período que elija al subirlo no se usa. Antes de aplicar verá qué cambia en cada hoja.",
+    "Escriba las cantidades y suba el libro COMPLETO en Deducciones → Importar → Montos del período. Cada hoja se aplica a su propio período; si quiere usar el libro para otra quincena, elíjala al subirlo y se lo preguntará. Antes de aplicar verá qué cambia en cada hoja.",
+    ...d.hojas.flatMap((h) => (h.traidos ? [`Hoja «${ETIQUETA_TIPO_PLANILLA[h.periodo.tipo]}»: ${notasTraidos(h.traidos.de, h.periodo)[0]}`] : [])),
+    ...(d.hojas.some((h) => h.traidos) ? [notasTraidos(d.hojas[0].periodo, d.hojas[0].periodo)[1]] : []),
     "No cambie el nombre de las hojas ni las borre: con el nombre se sabe a qué período va cada una.",
     // La nota de los días lleva el tope de la primera hoja; el de cada una lo dice su validación.
     ...notasComunes(d.columnas, d.conHoras, true, d.conDias ? (d.hojas[0]?.periodo.tipo ?? "QUINCENAL") : null),

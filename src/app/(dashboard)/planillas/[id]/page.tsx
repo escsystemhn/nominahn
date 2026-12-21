@@ -14,6 +14,7 @@ import { textoAntiguedad } from "@/lib/empleados/antiguedad";
 import { COOKIE_VISTA_PLANILLA, comparadorPlanilla, describirOrden, leerVista, type FilaOrdenable } from "@/lib/payroll/vista-planilla";
 import VistaPlanillaControles from "@/components/payroll/VistaPlanillaControles";
 import OrdenDeducciones from "@/components/payroll/OrdenDeducciones";
+import { claveDeParte } from "@/lib/payroll/seleccion-planillas";
 import { BotonCorregir } from "@/components/payroll/CorregirEmpleado";
 import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import PlanillaActions from "@/components/payroll/PlanillaActions";
@@ -67,6 +68,13 @@ export default async function DetallePlanillaPage({
   // Filtro DENTRO de la planilla: por dónde estaba cada quien al pagarse.
   const alcance = normalizarAlcance({ ...sp, divisionId: opciones.conDivisiones ? sp.divisionId : null });
   const hayFiltro = !!(alcance.sucursalId || alcance.divisionId || alcance.departamentoId);
+  // Viendo una sola sucursal (o grupo) de una planilla más amplia, los comprobantes y el archivo del
+  // banco son los de ella, y sus botones lo dicen: como al marcarla en la lista.
+  const divisionVista = opciones.divisiones.find((v) => v.id === alcance.divisionId);
+  const grupoVisto = opciones.sucursales.find((s) => s.id === (divisionVista?.sucursalId ?? alcance.sucursalId));
+  const parteVista = grupoVisto && !alcance.departamentoId
+    ? { clave: claveDeParte(id, grupoVisto.id, divisionVista?.id), nombre: (divisionVista ?? grupoVisto).nombre, divisionId: divisionVista?.id ?? null }
+    : null;
 
   const unidad = { select: { id: true, nombre: true } } as const;
   const planilla = await prisma.planilla.findUnique({
@@ -96,6 +104,8 @@ export default async function DetallePlanillaPage({
   });
 
   if (!planilla) notFound();
+  // Si la planilla ya es sólo de esa sucursal, el filtro no la acota.
+  const parte = parteVista && (parteVista.divisionId ? planilla.divisionId !== parteVista.divisionId : planilla.sucursalId === null) ? parteVista : null;
   // Quién dio cada paso: las columnas guardan el id de la cuenta.
   const firmantes = await prisma.user.findMany({
     where: { id: { in: [planilla.aprobadoPor, planilla.pagadoPor, planilla.anuladaPor].filter((x): x is string => !!x) } },
@@ -349,7 +359,7 @@ export default async function DetallePlanillaPage({
           <>
             {planilla.estado === "ANULADA" && <EstadoBadge valor={planilla.estado} className="mr-2 text-sm" />}
             {/* Todos los de la planilla, por correo (aprobada o pagada) o impresos: reemplaza a «Enviar comprobantes por correo». */}
-            {planilla.estado !== "ANULADA" && <BotonComprobantes planillaId={planilla.id} puedeEnviar={puede(usuario, "planillas.boletas")} />}
+            {planilla.estado !== "ANULADA" && <BotonComprobantes planillaId={planilla.id} parte={parte} puedeEnviar={puede(usuario, "planillas.boletas")} />}
             {!parcial && <PlanillaActions
               planillaId={planilla.id}
               estado={planilla.estado}
@@ -510,7 +520,9 @@ export default async function DetallePlanillaPage({
 
       {puedeArchivoBanco && (
         <div className="flex flex-wrap items-start gap-3">
-          <ArchivoBanco base={`/api/planillas/${planilla.id}/archivo-banco`} />
+          {parte
+            ? <ArchivoBanco key={parte.clave} base={`/api/planillas/archivo-banco?ids=${encodeURIComponent(parte.clave)}`} etiqueta={`Archivo para el banco de ${parte.nombre}`} />
+            : <ArchivoBanco base={`/api/planillas/${planilla.id}/archivo-banco`} />}
         </div>
       )}
 

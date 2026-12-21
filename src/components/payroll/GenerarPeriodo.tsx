@@ -12,7 +12,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import AvisoFueraDePlanilla, { type FueraDePlanilla } from "@/components/payroll/AvisoFueraDePlanilla";
+import AvisoFueraDePlanilla, { AvisoSinDivision, type FueraDePlanilla, type GenteSinDivision } from "@/components/payroll/AvisoFueraDePlanilla";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
 import { ListaProceso, PieProceso, VentanaLote, resumenProceso, useProcesoLote, type Paso, type Resultado } from "@/components/payroll/ProcesoLote";
 import { ETIQUETA_TIPO_PLANILLA, esFechaIso, type PeriodoPlanilla, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
@@ -23,6 +23,9 @@ interface Datos {
   nombre: string;
   faltan: Unidad[];
   fuera: FueraDePlanilla[];
+  sinDivision: GenteSinDivision[];
+  /** Cómo llama la empresa a la unidad de cada planilla: «sucursal» o «división». */
+  nivel: string;
   generadas: Array<{ id: string; nombre: string; estado: string }>;
 }
 
@@ -127,6 +130,11 @@ function DialogoGenerar({ inicial, fijo, solo, filtro, nombreFiltro, onCerrar }:
                   <p className="mt-0.5 text-gray-500">{datos.generadas.map((g) => `${g.nombre} (${ESTADO[g.estado] ?? g.estado.toLowerCase()})`).join(", ")}.</p>
                 </div>
               )}
+              {datos.sinDivision.map((u) => (
+                <div key={u.nombre} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900" data-sin-division>
+                  <AvisoSinDivision u={u} frecuencia={frecuencia} nivel={datos.nivel} verFichas={false} />
+                </div>
+              ))}
               {datos.fuera.map((f) => (
                 <div key={f.planillaId} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900" data-fuera>
                   <AvisoFueraDePlanilla u={f} frecuencia={frecuencia} verFichas={false} />

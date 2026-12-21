@@ -13,7 +13,7 @@ import { decodificar } from "./csv";
 import { MAX_FILAS_ARCHIVO } from "./lote";
 import type { ColumnaCsv } from "./tipos";
 import { claveExportada, type CeldasExportadas } from "./celdas-exportadas";
-import { TIPOS_PLANILLA, errorDePeriodo, type PeriodoPlanilla, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
+import { TIPOS_PLANILLA, errorDePeriodo, periodoDeNombreArchivo, type PeriodoPlanilla, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 
 /** Para `leerArchivo`: un .xls antiguo es otro formato que no sabemos leer. */
 export const ACEPTA_PLANTILLA = {
@@ -157,8 +157,13 @@ export interface HojaDePeriodo {
 
 /** Un archivo de montos: una sola hoja (lo de siempre) o el libro por grupo, con varias. */
 export type LecturaMontos =
-  | { ok: true; texto: string; exportado: CeldasExportadas | null; hojas?: undefined }
-  | { ok: true; hojas: HojaDePeriodo[]; texto?: undefined; exportado?: undefined }
+  | {
+      ok: true; texto: string; exportado: CeldasExportadas | null;
+      /** El período para el que se descargó, si el archivo lo dice: puede no ser el que se elige al subirlo. */
+      periodo: PeriodoPlanilla | null;
+      hojas?: undefined;
+    }
+  | { ok: true; hojas: HojaDePeriodo[]; texto?: undefined; exportado?: undefined; periodo?: undefined }
   | { ok: false; error: string };
 
 // ─── LO QUE TRAÍA CADA CELDA (pedido de Edbin, 2026-12-09) ──────────────────────
@@ -179,13 +184,19 @@ export interface CeldaExportada {
   codigo: string;
   columna: string;
   valor: number;
+  /** El monto viene de un período anterior: todavía no estaba en el sistema. */
+  traida?: boolean;
 }
 
-/** Escribe la hoja oculta. Va aunque no haya ninguna celda con algo: dice que el libro sabe lo que traía. */
-export function escribirExportado(libro: ExcelJS.Workbook, celdas: readonly CeldaExportada[]): void {
+/**
+ * Escribe la hoja oculta. Va aunque no haya ninguna celda con algo: dice que el libro sabe lo
+ * que traía. En el archivo de una sola hoja, el encabezado lleva además su período: así se
+ * reconoce el de otra quincena aunque le cambien el nombre.
+ */
+export function escribirExportado(libro: ExcelJS.Workbook, celdas: readonly CeldaExportada[], periodo?: PeriodoPlanilla): void {
   const hoja = libro.addWorksheet(HOJA_EXPORTADO, { state: "veryHidden" });
-  hoja.addRow(["hoja", "codigo", "columna", "valor"]);
-  for (const c of celdas) hoja.addRow([c.hoja, c.codigo, c.columna, c.valor]);
+  hoja.addRow(["hoja", "codigo", "columna", "valor", "traida", ...(periodo ? [periodo.tipo, periodo.desde, periodo.hasta] : [])]);
+  for (const c of celdas) hoja.addRow([c.hoja, c.codigo, c.columna, c.valor, ...(c.traida ? [1] : [])]);
 }
 
 /** Hoja → celdas exportadas, o null si el libro no trae la hoja oculta. */
@@ -198,18 +209,43 @@ function leerExportado(libro: ExcelJS.Workbook): Map<string, CeldasExportadas> |
     const [nombre, codigo, columna] = [1, 2, 3].map((c) => textoDeCelda(fila.getCell(c).value).trim());
     const valor = Number(textoDeCelda(fila.getCell(4).value));
     if (!nombre || !codigo || !columna || !Number.isFinite(valor)) continue;
-    const celdas = porHoja.get(nombre) ?? new Map<string, number>();
+    const celdas: CeldasExportadas = porHoja.get(nombre) ?? new Map<string, number>();
     celdas.set(claveExportada(codigo, columna), valor);
+    if (textoDeCelda(fila.getCell(5).value).trim()) celdas.traidas = new Set([...(celdas.traidas ?? []), claveExportada(codigo, columna)]);
     porHoja.set(nombre, celdas);
   }
   return porHoja;
+}
+
+const leerPeriodo = (tipo: string, desde: string, hasta: string): PeriodoPlanilla | null =>
+  TIPOS_PLANILLA.includes(tipo as TipoPlanillaPeriodo) && !errorDePeriodo({ desde, hasta }) ? { tipo: tipo as TipoPlanillaPeriodo, desde, hasta } : null;
+
+/**
+ * Para qué período se descargó un archivo de una sola hoja: lo dice la hoja oculta; en los de
+ * antes del 2026-12-21, su nombre o el título («Deducciones de la 1.ª quincena de…, del
+ * 01/12/2026 al 15/12/2026 (planilla quincenal)»).
+ */
+export function periodoDelArchivo(nombre: string, texto: string, libro?: ExcelJS.Workbook): PeriodoPlanilla | null {
+  const oculta = libro?.getWorksheet(HOJA_EXPORTADO);
+  if (oculta) {
+    const [tipo, desde, hasta] = [6, 7, 8].map((c) => textoDeCelda(oculta.getRow(1).getCell(c).value).trim());
+    const p = leerPeriodo(tipo, desde, hasta);
+    if (p) return p;
+  }
+  const delNombre = periodoDeNombreArchivo(nombre);
+  if (delNombre) return delNombre;
+  const m = /del (\d{2})\/(\d{2})\/(\d{4}) al (\d{2})\/(\d{2})\/(\d{4}) \(planilla (semanal|quincenal|mensual)\)/i.exec(texto.split(/\r?\n/, 6).join("\n"));
+  return m ? leerPeriodo(m[7].toUpperCase(), `${m[3]}-${m[2]}-${m[1]}`, `${m[6]}-${m[5]}-${m[4]}`) : null;
 }
 
 const LIBRO_DANADO = "La hoja de períodos del libro está dañada: vuelva a descargar el formato por grupo.";
 
 /** El libro por grupo hoja por hoja, con su período; cualquier otro archivo, como siempre. */
 export async function leerArchivoDeMontos(nombre: string, bytes: Uint8Array): Promise<LecturaMontos> {
-  if (!/\.xlsx$/i.test(nombre)) return { ok: true, texto: decodificar(bytes), exportado: null };
+  if (!/\.xlsx$/i.test(nombre)) {
+    const texto = decodificar(bytes);
+    return { ok: true, texto, exportado: null, periodo: periodoDelArchivo(nombre, texto) };
+  }
   const c = await cargarLibroXlsx(bytes);
   if (!c.ok) return c;
   const exportado = leerExportado(c.libro);
@@ -218,7 +254,10 @@ export async function leerArchivoDeMontos(nombre: string, bytes: Uint8Array): Pr
     const principal = c.libro.getWorksheet("Datos") ?? c.libro.worksheets[0];
     const lectura = hojaPrincipal(c.libro);
     if (!lectura.ok) return lectura;
-    return { ok: true, texto: lectura.texto, exportado: exportado ? (exportado.get(principal?.name ?? "") ?? new Map()) : null };
+    return {
+      ok: true, texto: lectura.texto, exportado: exportado ? (exportado.get(principal?.name ?? "") ?? new Map()) : null,
+      periodo: periodoDelArchivo(nombre, lectura.texto, c.libro),
+    };
   }
 
   const hojas: HojaDePeriodo[] = [];
@@ -284,6 +323,10 @@ export async function plantillaXlsx(
     listas?: Record<string, readonly string[]>;
     /** Lo que trae cada celda (sin la hoja: es «Datos»), para reconocer al subirlo un monto borrado. */
     exportado?: ReadonlyArray<Omit<CeldaExportada, "hoja">>;
+    /** El período del archivo de montos, para reconocerlo al subirlo. */
+    periodo?: PeriodoPlanilla;
+    /** Celdas que van con otro fondo: `${fila}|${columna}`, desde cero (los montos traídos de un período anterior). */
+    resaltadas?: { celdas: ReadonlySet<string>; color: string };
   } = {}
 ): Promise<Uint8Array> {
   const libro = new ExcelJS.Workbook();
@@ -303,6 +346,10 @@ export async function plantillaXlsx(
   });
   for (const fila of filas) {
     datos.addRow(fila.map((valor, i) => (esNumerica(columnas[i]) && valor !== "" ? Number(valor) : valor)));
+  }
+  for (const clave of opciones.resaltadas?.celdas ?? []) {
+    const [i, j] = clave.split("|").map(Number);
+    datos.getCell(i + 2, j + 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: opciones.resaltadas!.color } };
   }
   // Lista desplegable: elegir es más rápido que escribir y no deja errores de tecleo.
   // Excel limita la lista escrita a 255 caracteres; los valores no pueden llevar comas.
@@ -334,7 +381,7 @@ export async function plantillaXlsx(
   ayuda.getColumn(3).width = 90;
   ayuda.getColumn(4).width = 20;
   ayuda.getColumn(3).alignment = { wrapText: true, vertical: "top" };
-  if (opciones.exportado) escribirExportado(libro, opciones.exportado.map((c) => ({ hoja: datos.name, ...c })));
+  if (opciones.exportado) escribirExportado(libro, opciones.exportado.map((c) => ({ hoja: datos.name, ...c })), opciones.periodo);
 
   return new Uint8Array(await libro.xlsx.writeBuffer());
 }

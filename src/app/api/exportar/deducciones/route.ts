@@ -11,7 +11,8 @@
  *   GET  ?lista=1&tipoPlanilla=   empleados que se pueden marcar
  *   GET  ?tipoPlanilla=&desde=&hasta=&formato=xlsx|csv   todos los del alcance
  *   GET  ?plantilla=1             plantilla de la importación por filas (asignar con forma de cobro)
- *   POST { ids, tipoPlanilla, desde, hasta, formato | delimitador }   los marcados; sin ninguno, sólo encabezados
+ *   POST { ids, tipoPlanilla, desde, hasta, montos, anterior, formato | delimitador }   los marcados; sin
+ *        ninguno, sólo encabezados. Con `montos` = ANTERIOR, lleno con lo importado para el período `anterior`
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -28,11 +29,11 @@ import { COLUMNAS_DEDUCCION, columnasVisibles, etiquetas, filaEjemplo } from "@/
 import {
   armarMatriz,
   cargarContextoBaseRap,
-  cargarDeduccionesDelPeriodo,
   cargarTiposMatriz,
-  estadosDelPeriodo,
   notasMatriz,
 } from "@/lib/importacion/montos-periodo";
+import { ORIGENES_MONTOS, cargarMontosDelArchivo, errorDeAnterior, zAnterior, type OrigenMontos } from "@/lib/importacion/montos-anteriores";
+import { CELDA_TRAIDA, notasTraidos } from "@/lib/importacion/formato-captura";
 import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
 import { diasPorOmision } from "@/lib/payroll/dias-trabajados";
 import { cargarDiasFijados } from "@/lib/payroll/horas-extra-periodo-bd";
@@ -55,6 +56,8 @@ const schemaSeleccion = z.object({
   tipoPlanilla: zTipo,
   desde: z.string(),
   hasta: z.string(),
+  montos: z.enum(ORIGENES_MONTOS).default("PERIODO"),
+  anterior: zAnterior.nullable().default(null),
   delimitador: z.string().nullable().optional(),
   formato: z.enum(["csv", "xlsx"]).optional(),
 });
@@ -74,7 +77,8 @@ async function responderMatriz(
   periodo: PeriodoPlanilla,
   where: Prisma.EmpleadoWhereInput | null,
   salida: { delimitador: Delimitador; excel: boolean },
-  filtrosAuditoria: Record<string, unknown>
+  filtrosAuditoria: Record<string, unknown>,
+  montos: { origen: OrigenMontos; anterior: { desde: string; hasta: string } | null } = { origen: "PERIODO", anterior: null }
 ) {
   const [tipos, empleados] = await Promise.all([
     cargarTiposMatriz(prisma),
@@ -95,20 +99,21 @@ async function responderMatriz(
   }
 
   const ids = empleados.map((e) => e.id);
-  const [deducciones, baseRap, diasFijados] = await Promise.all([
-    cargarDeduccionesDelPeriodo(prisma, ids, tipos.map((t) => t.id), periodo),
+  const [{ estados, traidos }, baseRap, diasFijados] = await Promise.all([
+    cargarMontosDelArchivo(prisma, ids, tipos.map((t) => t.id), periodo, montos.origen, montos.anterior),
     // Con el RAP a mes vencido, la columna de la base del mes.
     cargarContextoBaseRap(prisma, ids, periodo),
     // Los días trabajados escritos para el período; sin ellos, los días con derecho a salario.
     cargarDiasFijados(prisma, ids, periodo.desde, periodo.hasta),
   ]);
   const porId = new Map(empleados.map((e) => [e.id, e]));
-  const { columnas, filas, exportado } = armarMatriz(
+  const { columnas, filas, exportado, resaltadas } = armarMatriz(
     empleados.map((e) => ({ id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), departamento: e.departamento.nombre })),
     tipos,
-    estadosDelPeriodo(deducciones, periodo),
+    estados,
     baseRap,
-    { tipo: periodo.tipo, valor: (id) => diasFijados.get(id) ?? diasPorOmision(porId.get(id)!, periodo) }
+    { tipo: periodo.tipo, valor: (id) => diasFijados.get(id) ?? diasPorOmision(porId.get(id)!, periodo) },
+    traidos
   );
 
   const { ip, userAgent } = getClientInfo(req);
@@ -122,6 +127,7 @@ async function responderMatriz(
       filas: filas.length,
       porEmpleado: true,
       periodo,
+      ...(montos.origen === "ANTERIOR" ? { traidosDe: montos.anterior, montosTraidos: traidos.size } : {}),
       incluyePII: filas.length > 0,
       formato: salida.excel ? "xlsx" : "csv",
       filtros: filtrosAuditoria,
@@ -133,7 +139,11 @@ async function responderMatriz(
 
   const archivo = filas.length ? nombreArchivoPeriodo(periodo) : `plantilla_${nombreArchivoPeriodo(periodo)}`;
   if (salida.excel) {
-    const xlsx = await plantillaXlsx(columnas, filas, { notas: notasMatriz(periodo, baseRap, tipos.some((t) => t.codigo === CODIGO_ISR_FIJO), tipos.some((t) => t.codigo === CODIGO_RAP_FIJO), true), fijarColumnas: 2, exportado });
+    const [primera, ...resto] = notasMatriz(periodo, baseRap, tipos.some((t) => t.codigo === CODIGO_ISR_FIJO), tipos.some((t) => t.codigo === CODIGO_RAP_FIJO), true);
+    const deTraidos = montos.origen === "ANTERIOR" && montos.anterior ? notasTraidos({ tipo: periodo.tipo, ...montos.anterior }, periodo) : [];
+    const xlsx = await plantillaXlsx(columnas, filas, {
+      notas: [primera, ...deTraidos, ...resto], fijarColumnas: 2, exportado, periodo, resaltadas: { celdas: resaltadas, color: CELDA_TRAIDA },
+    });
     return new NextResponse(new Uint8Array(xlsx), { headers: cabecerasXlsx(`${archivo}.xlsx`) });
   }
   return new NextResponse(generarCsv(etiquetas(columnas), filas, salida.delimitador), { headers: cabecerasDescarga(`${archivo}.csv`) });
@@ -200,14 +210,17 @@ export async function POST(req: NextRequest) {
 
   const parsed = await parsearBody(req, schemaSeleccion);
   if (!parsed.ok) return parsed.response;
-  const { ids, tipoPlanilla, desde, hasta, delimitador, formato } = parsed.data;
+  const { ids, tipoPlanilla, desde, hasta, montos, anterior, delimitador, formato } = parsed.data;
   const p = leerPeriodo(tipoPlanilla, desde, hasta);
   if (!p.ok) return NextResponse.json({ error: p.error }, { status: 400 });
+  const errorAnterior = montos === "ANTERIOR" ? errorDeAnterior(anterior, p.periodo) : null;
+  if (errorAnterior) return NextResponse.json({ error: errorAnterior }, { status: 400 });
 
   // Con AND el alcance manda: un empleado de otra sucursal simplemente no sale.
   return responderMatriz(
     req, g.usuario, p.periodo, ids.length ? dondeEmpleados(g.usuario, p.periodo.tipo, ids) : null,
     { delimitador: delimitadorPedido(delimitador ?? null), excel: formato === "xlsx" },
-    { seleccionados: ids.length }
+    { seleccionados: ids.length },
+    { origen: montos, anterior }
   );
 }

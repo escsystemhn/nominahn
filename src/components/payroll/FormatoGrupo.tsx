@@ -13,6 +13,7 @@
 import { useEffect, useState } from "react";
 import { Campo, Modal } from "@/components/ui/ModalForm";
 import OpcionesFormato, { type ColumnaFormato } from "@/components/payroll/OpcionesFormato";
+import { useMontosDelArchivo } from "@/components/payroll/MontosDelArchivo";
 import { etiquetaPeriodo, periodoQueContiene, rangoPeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
 
 type Frecuencia = "QUINCENAL" | "MENSUAL";
@@ -45,7 +46,6 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
   const [grupoId, setGrupoId] = useState("");
   const [frecuencias, setFrecuencias] = useState<ReadonlySet<Frecuencia>>(new Set<Frecuencia>(["QUINCENAL", "MENSUAL"]));
   const [columnas, setColumnas] = useState<ColumnaFormato[]>([]);
-  const [conMontos, setConMontos] = useState(true);
   const [horasExtra, setHorasExtra] = useState(false);
   const [diasTrabajados, setDiasTrabajados] = useState(true);
   const [recordar, setRecordar] = useState(true);
@@ -81,6 +81,7 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
   ];
   const elegidas = hojas.filter((h) => frecuencias.has(h.tipo) && h.empleados > 0);
   const empleados = elegidas.reduce((n, h) => n + h.empleados, 0);
+  const montos = useMontosDelArchivo(elegidas.map((h) => h.periodo), grupo ? new URLSearchParams({ grupoId: grupo.id }).toString() : "");
   const incluidas = columnas.filter((c) => c.incluida);
   const puede = !!grupo && elegidas.length > 0 && (incluidas.length > 0 || horasExtra || diasTrabajados);
   const hoy = new Date().getFullYear();
@@ -105,7 +106,11 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
           grupoId: grupo.id, mes: aaaamm, quincena,
           frecuencias: elegidas.map((h) => h.tipo),
           columnas: incluidas.map((c) => c.codigo),
-          conMontos, horasExtra, diasTrabajados, recordar: !!opciones?.puedeRecordar && recordar,
+          montos: montos.origen,
+          anteriores: montos.origen === "ANTERIOR"
+            ? Object.fromEntries(elegidas.flatMap((h) => { const a = montos.anteriorDe(h.tipo); return a ? [[h.tipo, a]] : []; }))
+            : {},
+          horasExtra, diasTrabajados, recordar: !!opciones?.puedeRecordar && recordar,
         }),
       });
       if (!r.ok) {
@@ -193,13 +198,14 @@ export default function FormatoGrupo({ fechaInicial, encabezado, onCerrar }: {
           </div>
 
           <OpcionesFormato
-            conMontos={conMontos} onConMontos={setConMontos} diasTrabajados={diasTrabajados} onDiasTrabajados={setDiasTrabajados}
+            montos={montos} diasTrabajados={diasTrabajados} onDiasTrabajados={setDiasTrabajados}
             horasExtra={horasExtra} onHorasExtra={setHorasExtra}
             columnas={columnas} onColumnas={setColumnas} puedeRecordar={opciones.puedeRecordar} recordar={recordar} onRecordar={setRecordar} />
 
           <p className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-700">
             Una hoja por planilla, con todas las {et.sucursales.toLowerCase()} una debajo de otra: cada una con sus departamentos y su total, y
-            al final el total general. Súbalo entero en Importar → Montos del período: cada hoja se aplica a su período. La descarga queda
+            al final el total general. Súbalo entero en Importar → Montos del período: cada hoja se aplica a su período. Para la quincena
+            siguiente puede volver a usar el mismo libro: elija la nueva al subirlo. La descarga queda
             registrada en la auditoría.
           </p>
         </>

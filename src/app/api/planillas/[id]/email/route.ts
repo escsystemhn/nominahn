@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { filtroPorEmpleado } from "@/lib/auth/alcance";
 import { accesoAPlanilla } from "@/lib/payroll/alcance-planilla";
 import { textoEstadoPlanilla } from "@/lib/payroll/estado-planilla";
+import { filtroDeSeleccion, leerPieza } from "@/lib/payroll/seleccion-planillas";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requerirPermiso } from "@/lib/auth/guard";
@@ -17,7 +18,10 @@ import { tituloDelComprobante } from "@/lib/payroll/comprobante";
 import { logosDeSucursales } from "@/lib/organizacion/logo-bd";
 import { jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 
-/** Sin cuerpo: se envía a toda la planilla. Con `empleadoIds`: sólo a esos. */
+/**
+ * Sin cuerpo: se envía a toda la planilla. Con `empleadoIds`: sólo a esos. Con `?parte=` (la clave
+ * de `seleccion-planillas.ts`): sólo a la gente de esa sucursal, en una planilla de todo el grupo.
+ */
 const schema = z.object({
   empleadoIds: z.array(z.string().trim().min(1)).max(1000).optional(),
 });
@@ -29,6 +33,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
   if ((await accesoAPlanilla(prisma, g.usuario, id)) === "ninguno") {
     return NextResponse.json({ error: "Planilla no encontrada" }, { status: 404 });
+  }
+
+  // Una parte que no se entiende es un error: tomarla por la planilla entera enviaría a todos.
+  const parte = new URL(req.url).searchParams.get("parte");
+  const pieza = parte === null ? null : leerPieza(parte);
+  if (parte !== null && (!pieza?.parte || pieza.planillaId !== id)) {
+    return NextResponse.json({ error: "No se reconoce la sucursal elegida: no se envió nada." }, { status: 400 });
   }
 
   // El cuerpo es opcional: el botón «enviar a todos» no manda nada.
@@ -52,7 +63,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       empresa: EMPRESA_BOLETA,
       detalles: {
         // Sólo a las personas de su alcance, aunque pida otras.
-        where: { AND: [filtro ? { empleadoId: { in: filtro } } : {}, filtroPorEmpleado(g.usuario)] },
+        where: { AND: [filtro ? { empleadoId: { in: filtro } } : {}, pieza ? filtroDeSeleccion([pieza]) : {}, filtroPorEmpleado(g.usuario)] },
         include: {
           ...UBICACION_BOLETA,
           empleado: {
@@ -159,6 +170,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     valorNuevo: {
       accion: "ENVIO_BOLETAS", enviados, errores, sinCorreo: sinCorreo.length,
       ...(filtro ? { empleados: filtro.length } : {}),
+      ...(pieza ? { parte: pieza.clave } : {}),
     },
     ip,
     userAgent,

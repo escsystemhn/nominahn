@@ -9,7 +9,9 @@
  *     enviarlas por correo una tras otra (`/api/planillas/[id]/email`, 2026-11-24).
  *   GET ?ids=a,b,c[&solo=sin-correo][&modo=ver]  → el PDF
  *
- * Sólo las personas del alcance de quien lo pide; las planillas anuladas no cuentan.
+ * En `ids`, una planilla o una sola sucursal de una planilla de todo el grupo (2026-12-21,
+ * `seleccion-planillas.ts`). Sólo las personas del alcance de quien lo pide; las planillas
+ * anuladas no cuentan.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -24,8 +26,10 @@ import { nombresEnOrden } from "@/lib/deducciones/orden-columnas";
 import { pdfComprobantes } from "@/lib/payroll/comprobante-pdf";
 import { logosDeSucursales } from "@/lib/organizacion/logo-bd";
 import { jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
+import { etiquetasNiveles } from "@/lib/organizacion/estructura";
 import { correoDeComprobantes } from "@/lib/email/destinatario";
 import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
+import { filtroDeSeleccion, leerSeleccion, piezaDeLinea, planillasDe, type Pieza } from "@/lib/payroll/seleccion-planillas";
 import { COOKIE_VISTA_PLANILLA, comparadorPlanilla, leerVista } from "@/lib/payroll/vista-planilla";
 import { nombreCompleto } from "@/lib/utils";
 
@@ -39,17 +43,18 @@ export async function GET(req: NextRequest) {
   const g = await requerirPermiso("planillas.ver");
   if (!g.ok) return g.response;
   const sp = new URL(req.url).searchParams;
-  const ids = [...new Set((sp.get("ids") ?? "").split(",").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9_-]{1,64}$/.test(x)))];
-  if (!ids.length) return NextResponse.json({ error: "Elija al menos una planilla." }, { status: 400 });
-  if (ids.length > MAX_PLANILLAS) return NextResponse.json({ error: `Son más de ${MAX_PLANILLAS} planillas: elija menos.` }, { status: 413 });
+  const { piezas } = leerSeleccion(sp.get("ids"));
+  if (!piezas.length) return NextResponse.json({ error: "Elija al menos una planilla." }, { status: 400 });
+  if (piezas.length > MAX_PLANILLAS) return NextResponse.json({ error: `Son más de ${MAX_PLANILLAS} planillas: elija menos.` }, { status: 413 });
 
   const detalles = await prisma.planillaDetalle.findMany({
-    where: { AND: [{ planillaId: { in: ids }, planilla: { estado: { not: "ANULADA" } } }, filtroPorEmpleado(g.usuario)] },
+    where: { planilla: { estado: { not: "ANULADA" } }, AND: [filtroDeSeleccion(piezas), filtroPorEmpleado(g.usuario)] },
     include: {
       ...UBICACION_BOLETA,
       empleado: {
         select: {
           ...EMPLEADO_BOLETA, sucursalId: true, departamentoId: true, fechaIngreso: true,
+          departamento: { select: { nombre: true, divisionId: true, division: { select: { nombre: true } } } },
           emailPersonal: true, emailCorporativo: true, user: { select: { email: true } },
         },
       },
@@ -68,14 +73,28 @@ export async function GET(req: NextRequest) {
 
   const sinCorreo = detalles.filter((d) => !correoDeComprobantes(d.empleado));
   if (sp.get("contar") === "1") {
-    // Por planilla, para enviarlas por correo una tras otra y decir cuántos van en cada una.
-    const porPlanilla = new Map<string, (typeof detalles)[number][]>();
-    for (const d of detalles) porPlanilla.set(d.planillaId, [...(porPlanilla.get(d.planillaId) ?? []), d]);
-    const planillas = [...porPlanilla.values()].map((ds) => ds[0].planilla);
-    const unGrupo = new Set(planillas.map((p) => p.sucursal?.id ?? "")).size <= 1;
+    // Por planilla (o por la parte marcada), para enviarlas por correo una tras otra y decir cuántos van en cada una.
+    const lugarDe = (d: (typeof detalles)[number]) => (d.departamentoId && d.sucursalId
+      ? { grupoId: d.sucursalId, divisionId: d.divisionId, grupo: d.sucursal?.nombre, division: d.division?.nombre }
+      : { grupoId: d.empleado.sucursalId, divisionId: d.empleado.departamento.divisionId, grupo: d.empleado.sucursal.nombre, division: d.empleado.departamento.division?.nombre });
+    const porPieza = new Map<string, { pieza: Pieza; ds: (typeof detalles)[number][] }>();
+    for (const d of detalles) {
+      const pieza = piezaDeLinea(piezas, { planillaId: d.planillaId, ...lugarDe(d) });
+      if (!pieza) continue;
+      const x = porPieza.get(pieza.clave);
+      if (x) x.ds.push(d); else porPieza.set(pieza.clave, { pieza, ds: [d] });
+    }
+    const marcadas = [...porPieza.values()];
+    const planillas = marcadas.map((x) => x.ds[0].planilla);
+    const unGrupo = new Set(marcadas.map((x) => x.pieza.parte?.grupoId ?? x.ds[0].planilla.sucursal?.id ?? "")).size <= 1;
+    const sinDivision = etiquetasNiveles(await jerarquiaNominaHabilitada(prisma)).sinDivision;
     const unPeriodo = new Set(planillas.map((p) => `${p.clase}|${p.tipo}|${dia(p.fechaInicio)}|${dia(p.fechaFin)}`)).size <= 1;
-    const nombreDe = (p: (typeof planillas)[number]) => {
-      const partes = p.sucursal ? [p.sucursal.nombre, p.division?.nombre, p.departamento?.nombre].filter(Boolean) as string[] : ["Toda la empresa"];
+    const nombreDe = ({ pieza, ds: [d] }: (typeof marcadas)[number]) => {
+      const p = d.planilla;
+      const lugar = lugarDe(d);
+      const partes = pieza.parte
+        ? [lugar.grupo, pieza.parte.divisionId === undefined ? null : lugar.division ?? sinDivision].filter(Boolean) as string[]
+        : p.sucursal ? [p.sucursal.nombre, p.division?.nombre, p.departamento?.nombre].filter(Boolean) as string[] : ["Toda la empresa"];
       const unidad = unGrupo && partes.length > 1 ? partes.slice(1).join(" / ") : partes.join(" / ");
       return unPeriodo ? unidad : `${unidad} (${corta(dia(p.fechaInicio))} al ${corta(dia(p.fechaFin))})`;
     };
@@ -83,10 +102,10 @@ export async function GET(req: NextRequest) {
       empleados: detalles.length,
       sinCorreo: sinCorreo.length,
       sinAprobar: detalles.filter((d) => !["APROBADA", "PAGADA"].includes(d.planilla.estado)).length,
-      planillas: porPlanilla.size,
-      detalle: [...porPlanilla.entries()]
-        .map(([id, ds]) => ({
-          id, nombre: nombreDe(ds[0].planilla), estado: ds[0].planilla.estado,
+      planillas: planillasDe(marcadas.map((x) => x.pieza)).length,
+      detalle: marcadas
+        .map(({ pieza, ds }) => ({
+          id: pieza.clave, nombre: nombreDe({ pieza, ds }), estado: ds[0].planilla.estado,
           empleados: ds.length, conCorreo: ds.filter((d) => !!correoDeComprobantes(d.empleado)).length,
         }))
         .sort((a, b) => a.nombre.localeCompare(b.nombre, "es", { numeric: true })),
@@ -148,7 +167,8 @@ export async function GET(req: NextRequest) {
   await audit({
     accion: "EXPORT", tabla: "PlanillaDetalle", registroId: `comprobantes:${ordenados.length}`,
     usuarioId: g.usuario.id, usuarioEmail: g.usuario.email ?? undefined,
-    valorNuevo: { formato: "comprobantes en lote", planillas: [...new Set(ordenados.map((d) => d.planillaId))], comprobantes: ordenados.length, soloSinCorreo, alcance: g.usuario.alcance ?? "TODO" },
+    valorNuevo: { formato: "comprobantes en lote", planillas: [...new Set(ordenados.map((d) => d.planillaId))],
+      ...(piezas.some((x) => x.parte) ? { partes: piezas.filter((x) => x.parte).map((x) => x.clave) } : {}), comprobantes: ordenados.length, soloSinCorreo, alcance: g.usuario.alcance ?? "TODO" },
     ip, userAgent,
   });
 

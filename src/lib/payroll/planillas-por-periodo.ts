@@ -11,6 +11,7 @@
 
 import { CERO, money, type Money, type MoneyInput } from "./money";
 import { etiquetaPeriodo, type TipoPlanillaPeriodo } from "./periodos-planilla";
+import type { ParteDePlanilla, UnidadDePlanilla } from "./planillas-por-unidad";
 
 export type EstadoLista = "BORRADOR" | "CALCULADA" | "APROBADA" | "PAGADA" | "ANULADA";
 
@@ -27,6 +28,10 @@ export interface PlanillaResumen {
   empleados: number;
   /** «Grupo PAGSA / Pagsa SPS»: dónde aplica. */
   alcance: string;
+  /** Lo mismo, por niveles: para verlas por grupo o por sucursal (`planillas-por-unidad.ts`). */
+  unidad?: UnidadDePlanilla;
+  /** Si abarca varias sucursales, lo que paga en cada una. */
+  partes?: ParteDePlanilla[];
 }
 
 export interface Resumen {
@@ -86,7 +91,7 @@ const mayuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** «2.ª quincena de noviembre de 2026», con mayúscula: el título de un período. */
 export const nombreDePeriodo = (p: { tipo: TipoPlanillaPeriodo; desde: string; hasta: string }) => mayuscula(etiquetaPeriodo(p));
 
-function resumir(ps: readonly PlanillaResumen[]): Resumen {
+export function resumirPlanillas(ps: readonly PlanillaResumen[]): Resumen {
   const r: Resumen = { cantidad: ps.length, vigentes: 0, pagadas: 0, pendientes: 0, porEstado: {}, bruto: CERO, deducciones: CERO, neto: CERO, empleados: 0 };
   for (const p of ps) {
     r.porEstado[p.estado] = (r.porEstado[p.estado] ?? 0) + 1;
@@ -120,7 +125,7 @@ export function agruparPorPeriodo(planillas: readonly PlanillaResumen[]): Planil
       anio: Number(desde.slice(0, 4)),
       mes: Number(desde.slice(5, 7)) - 1,
       planillas: ordenadas,
-      ...resumir(ordenadas),
+      ...resumirPlanillas(ordenadas),
     };
   }).sort((a, b) => b.desde.localeCompare(a.desde) || b.hasta.localeCompare(a.hasta));
 
@@ -132,12 +137,12 @@ export function agruparPorPeriodo(planillas: readonly PlanillaResumen[]): Planil
     const clave = `${p.anio}-${String(p.mes + 1).padStart(2, "0")}`;
     let m = meses.find((x) => x.clave === clave);
     if (!m) {
-      m = { clave, anio: p.anio, mes: p.mes, nombre: nombreMes(p.anio, p.mes), periodos: [], ...resumir([]) };
+      m = { clave, anio: p.anio, mes: p.mes, nombre: nombreMes(p.anio, p.mes), periodos: [], ...resumirPlanillas([]) };
       meses.push(m);
     }
     m.periodos.push(p);
   }
-  for (const m of meses) Object.assign(m, resumir(m.periodos.flatMap((p) => p.planillas)));
+  for (const m of meses) Object.assign(m, resumirPlanillas(m.periodos.flatMap((p) => p.planillas)));
 
   const [reciente, ...resto] = meses;
   const anteriores = resto.filter((m) => m.anio === reciente.anio);
@@ -145,12 +150,12 @@ export function agruparPorPeriodo(planillas: readonly PlanillaResumen[]): Planil
   for (const m of resto.filter((x) => x.anio < reciente.anio)) {
     let a = anios.find((x) => x.anio === m.anio);
     if (!a) {
-      a = { anio: m.anio, meses: [], ...resumir([]) };
+      a = { anio: m.anio, meses: [], ...resumirPlanillas([]) };
       anios.push(a);
     }
     a.meses.push(m);
   }
-  for (const a of anios) Object.assign(a, resumir(a.meses.flatMap((m) => m.periodos.flatMap((p) => p.planillas))));
+  for (const a of anios) Object.assign(a, resumirPlanillas(a.meses.flatMap((m) => m.periodos.flatMap((p) => p.planillas))));
   return { reciente, anteriores, anios };
 }
 

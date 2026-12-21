@@ -22,6 +22,8 @@ import type { EstadoLista } from "./planillas-por-periodo";
 export interface FaltantesDelPeriodo {
   /** Sin planilla propia: hay que generarla. */
   faltan: UnidadSinPlanilla[];
+  /** Gente sin sucursal en un grupo que sí las usa: no se genera hasta asignarles una. */
+  sinDivision: UnidadSinPlanilla[];
   /** Con planilla, pero con personas que no están en ella. `reabrible`: pagada, y su mes está en período de adaptación. */
   fuera: Array<UnidadSinPlanilla & { reabrible: boolean }>;
   /** Las planillas vigentes del período (dentro del alcance de la cuenta). */
@@ -42,9 +44,10 @@ export async function faltantesDelPeriodo(
 ): Promise<FaltantesDelPeriodo> {
   const { tipo, desde, hasta } = periodo;
   const ocupan = [...ESTADOS_OCUPAN_PERIODO] as EstadoPlanillaBd[];
+  const cobran: Prisma.EmpleadoWhereInput = { tipoPlanilla: tipo, fechaIngreso: { lte: hasta }, ...filtroCobraEnPeriodo(desde) };
   const [empleados, planillas] = await Promise.all([
     db.empleado.findMany({
-      where: { AND: [{ tipoPlanilla: tipo, fechaIngreso: { lte: hasta }, ...filtroCobraEnPeriodo(desde) }, filtroEmpleados(usuario), opciones.filtroOrg ?? {}] },
+      where: { AND: [cobran, filtroEmpleados(usuario), opciones.filtroOrg ?? {}] },
       select: {
         id: true, sucursalId: true, codigo: true, fechaIngreso: true, fechaSalida: true,
         primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
@@ -73,11 +76,28 @@ export async function faltantesDelPeriodo(
     })).map((d) => d.empleadoId),
   );
 
+  // Gente sin sucursal: ¿su grupo las usa? Se mira a todo el grupo, no sólo a lo filtrado.
+  const gruposSinSucursal = opciones.conDivisiones
+    ? [...new Set(empleados.filter((e) => !enPlanilla.has(e.id) && !e.departamento.divisionId).map((e) => e.sucursalId))]
+    : [];
+  const conDivision = gruposSinSucursal.length === 0 ? [] : await db.empleado.findMany({
+    where: { AND: [cobran, { sucursalId: { in: gruposSinSucursal }, departamento: { divisionId: { not: null } } }] },
+    select: { sucursalId: true },
+    distinct: ["sucursalId"],
+  });
+
   const lista = planillas.map((p) => ({
     id: p.id, estado: p.estado as EstadoLista, empresaId: p.empresaId,
     sucursalId: p.sucursalId, divisionId: p.divisionId, departamentoId: p.departamentoId,
     sucursal: p.sucursal?.nombre ?? null, division: p.division?.nombre ?? null, departamento: p.departamento?.nombre ?? null,
   }));
+  // De qué sucursales hay gente en las planillas de todo un grupo o de toda la empresa.
+  const amplias = empleados.every((e) => enPlanilla.has(e.id)) ? [] : lista.filter((p) => !p.divisionId && !p.departamentoId);
+  const conGenteDe = new Map(await Promise.all(amplias.map(async (p) => [p.id, await db.departamento.findMany({
+    where: { empleados: { some: { planillasDetalle: { some: { planillaId: p.id } } } } },
+    select: { sucursalId: true, divisionId: true },
+    distinct: ["sucursalId", "divisionId"],
+  })] as const)));
   const unidades = unidadesSinPlanilla(
     empleados.map((e) => ({
       id: e.id, codigo: e.codigo, nombre: nombreCompleto(e),
@@ -87,14 +107,16 @@ export async function faltantesDelPeriodo(
       divisionId: e.departamento.divisionId, division: e.departamento.division?.nombre ?? null,
     })),
     enPlanilla,
-    lista,
+    lista.map((p) => ({ ...p, conGenteDe: conGenteDe.get(p.id) })),
     opciones.conDivisiones,
+    conDivision.map((e) => e.sucursalId),
   );
   const conPlanilla = unidades.filter((u) => u.planilla);
   const reabrible = conPlanilla.some((u) => u.planilla?.estado === "PAGADA")
     && puedeReabrirPagada({ estado: "PAGADA", fechaFin: hasta }, await cargarAdaptacion(db), hoyHN()).ok;
   return {
-    faltan: unidades.filter((u) => !u.planilla),
+    faltan: unidades.filter((u) => !u.planilla && !u.sinDivision),
+    sinDivision: unidades.filter((u) => u.sinDivision),
     fuera: conPlanilla.map((u) => ({ ...u, reabrible: reabrible && u.planilla?.estado === "PAGADA" })),
     planillas: lista,
   };

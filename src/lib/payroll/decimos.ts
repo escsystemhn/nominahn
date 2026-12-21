@@ -256,3 +256,45 @@ export function salarioPromedioPonderado(
   );
   return redondear(ponderado.div(diasTotales));
 }
+
+const MS_DIA = 24 * 60 * 60 * 1000;
+
+/**
+ * Salario base promedio entre `desde` y `hasta` (ambos inclusive), ponderado por los
+ * días en que estuvo vigente cada importe del historial.
+ *
+ * Sólo cuentan los días en que la persona trabajó: el llamador acota el tramo al
+ * ingreso y a la salida. Antes se ponderaba desde el inicio de la ventana del décimo, y
+ * el historial «Salario inicial al ingreso» (de 0 al salario, con fecha del ingreso)
+ * hacía contar como salario 0 los meses anteriores al ingreso: quien entró a mitad de año
+ * recibía un décimo tercero de casi la mitad de lo que le correspondía. Un tramo con
+ * salario 0 tampoco se pondera: no es un salario, es la falta de
+ * dato (por ejemplo, una fecha de ingreso corregida después del alta).
+ */
+export function salarioBasePromedio(
+  salarioBase: MoneyInput,
+  cambios: readonly { salarioAnterior: MoneyInput; fechaCambio: Date }[],
+  desde: Date,
+  hasta: Date
+): Money {
+  if (hasta < desde) return redondear(money(salarioBase));
+  // Un cambio el mismo día de `desde` ya rige desde el principio: no abre tramo.
+  const dentro = cambios
+    .filter((c) => c.fechaCambio > desde && c.fechaCambio <= hasta)
+    .sort((a, b) => a.fechaCambio.getTime() - b.fechaCambio.getTime());
+  if (dentro.length === 0) return redondear(money(salarioBase));
+
+  const tramos: { salario: MoneyInput; dias: number }[] = [];
+  let cursor = desde;
+  for (const c of dentro) {
+    const dias = Math.round((c.fechaCambio.getTime() - cursor.getTime()) / MS_DIA);
+    if (dias > 0 && money(c.salarioAnterior).greaterThan(0)) tramos.push({ salario: c.salarioAnterior, dias });
+    cursor = c.fechaCambio;
+  }
+  // Último tramo: del último cambio a `hasta`, con el salario vigente.
+  const diasFinales = Math.round((hasta.getTime() - cursor.getTime()) / MS_DIA) + 1;
+  if (diasFinales > 0) tramos.push({ salario: salarioBase, dias: diasFinales });
+
+  const promedio = salarioPromedioPonderado(tramos);
+  return promedio.isZero() ? redondear(money(salarioBase)) : promedio;
+}

@@ -14,6 +14,9 @@ import {
   porcentajeCesantia,
   correspondePreaviso,
   salarioOrdinarioPromedio,
+  vacacionesDevengadasAlSalir,
+  FACTOR_DECIMOS,
+  CONCEPTO_PAGADO_13,
   TOPE_CESANTIA_DIAS,
   TOPE_CESANTIA_DIAS_MICROEMPRESA,
   PORCENTAJE_CESANTIA_RENUNCIA,
@@ -21,6 +24,7 @@ import {
   type CausaTerminacion,
 } from "@/lib/payroll/liquidacion";
 import { aNumero as n } from "@/lib/payroll/money";
+import { calcularDecimo } from "@/lib/payroll/decimos";
 
 const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
@@ -413,5 +417,72 @@ describe("salarioOrdinarioPromedio", () => {
 
   it("sin períodos devuelve cero y el llamador cae al salario base", () => {
     expect(n(salarioOrdinarioPromedio([], SALIDA).promedio)).toBe(0);
+  });
+});
+
+// ─── LA HOJA DE PRESTACIONES DE LOS CONTADORES ───────────────────────────────
+
+describe("vacacionesDevengadasAlSalir — días comerciales sobre 360", () => {
+  it("del 20 de abril al 12 de octubre: 173 días comerciales, 4.81 de vacaciones", () => {
+    const t = calcularTiempoServicio(d("2026-04-20"), d("2026-10-12"));
+    expect(vacacionesDevengadasAlSalir(t, d("2026-04-20"), d("2026-10-12"))).toBeCloseTo((10 * 173) / 360, 10);
+  });
+
+  it("el año cumplido da su derecho completo y el siguiente empieza en proporción", () => {
+    const casiUnAnio = calcularTiempoServicio(d("2025-06-09"), d("2026-06-08"));
+    expect(vacacionesDevengadasAlSalir(casiUnAnio, d("2025-06-09"), d("2026-06-08"))).toBeCloseTo(10, 10);
+    const dosAniosYMedio = calcularTiempoServicio(d("2023-01-01"), d("2025-06-30"));
+    expect(vacacionesDevengadasAlSalir(dosAniosYMedio, d("2023-01-01"), d("2025-06-30"))).toBeCloseTo(10 + 12 + 15 / 2, 10);
+  });
+});
+
+describe("criterio «salario ordinario × 14/12» (la hoja de prestaciones)", () => {
+  // Caso inventado de un despido injustificado con 5 meses y 22 días: salario base 15,000,
+  // horas extra pendientes 1,200. A mano, con el método de la hoja: 25,378.23 sin el Fondo.
+  const ingreso = d("2026-04-20");
+  const salida = d("2026-10-12");
+  const ordinario = 15000;
+  const decimo = (tipo: "DECIMO_TERCERO" | "DECIMO_CUARTO", anio: number) =>
+    calcularDecimo({ tipo, anio, fechaIngreso: ingreso, fechaSalida: salida, salarioPromedio: ordinario, hasta: salida }).montoDevengado;
+  const base = {
+    fechaIngreso: ingreso,
+    fechaSalida: salida,
+    causa: "DESPIDO_INJUSTIFICADO" as const,
+    salarioPromedio: Math.round(ordinario * FACTOR_DECIMOS * 100) / 100,
+    decimoTerceroDevengado: decimo("DECIMO_TERCERO", 2026),
+    decimoCuartoDevengado: decimo("DECIMO_CUARTO", 2027),
+    otrosAdeudos: 1200,
+  };
+
+  it("reproduce la hoja línea por línea", () => {
+    const r = calcularLiquidacion(base);
+    expect(base.salarioPromedio).toBe(17500);
+    expect(n(r.salarioDiario)).toBe(583.33);
+    expect(concepto(r, "Preaviso")).toBe(4083.33);
+    expect(concepto(r, "Auxilio de cesantía")).toBe(5833.33);
+    expect(concepto(r, "Vacaciones no gozadas")).toBe(2803.24);
+    expect(concepto(r, "Décimo tercer mes proporcional")).toBe(7208.33);
+    expect(concepto(r, "Décimo cuarto mes proporcional")).toBe(4250);
+    expect(n(r.totalPrestaciones)).toBe(25378.23);
+  });
+
+  it("con el Fondo de Reserva y los anticipos sólo cambian esas dos líneas", () => {
+    const r = calcularLiquidacion({ ...base, saldoFondoReserva: 2800, deducciones: 750 });
+    expect(n(r.totalPrestaciones)).toBe(22578.23);
+    expect(n(r.totalAPagar)).toBe(21828.23);
+  });
+
+  it("lo ya pagado del 13.º en la pestaña Décimos va en su propia línea, no se resta en silencio", () => {
+    const r = calcularLiquidacion({ ...base, decimoTerceroPagado: 5000 });
+    expect(concepto(r, "Décimo tercer mes proporcional")).toBe(7208.33);
+    expect(concepto(r, CONCEPTO_PAGADO_13)).toBe(-5000);
+    expect(n(r.totalPrestaciones)).toBe(20378.23);
+  });
+
+  it("lo pagado de más no se cobra de los demás conceptos y el adelanto se rebaja de lo que queda", () => {
+    const r = calcularLiquidacion({ ...base, decimoTerceroPagado: 9000, adelantoDecimoTercero: 500 });
+    expect(concepto(r, CONCEPTO_PAGADO_13)).toBe(-7208.33);
+    expect(concepto(r, "Adelanto del décimo tercer")).toBe(0);
+    expect(r.observaciones.some((o) => o.includes("supera su proporcional"))).toBe(true);
   });
 });

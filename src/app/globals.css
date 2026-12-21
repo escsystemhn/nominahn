@@ -186,7 +186,8 @@
   .table-base tbody td {
     @apply border-b border-gray-100 px-4 py-3 align-middle text-gray-700;
   }
-  .table-base tbody tr:last-child td {
+  /* La última de la tabla, no la de cada `<tbody>`: una tabla por grupos tiene varios. */
+  .table-base tbody:last-child tr:last-child td {
     @apply border-b-0;
   }
   .table-base tbody tr:hover td {
@@ -222,7 +223,7 @@
     flex-direction: column;
     @apply border-b border-gray-200 px-4 py-3;
   }
-  .tabla-tarjetas tbody tr:last-child {
+  .tabla-tarjetas tbody:last-child tr:last-child {
     @apply border-b-0;
   }
   .tabla-tarjetas tbody td {

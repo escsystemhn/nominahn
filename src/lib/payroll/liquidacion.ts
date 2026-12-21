@@ -29,7 +29,8 @@
  */
 
 import { money, redondear, maximo, minimo, sumar, CERO, type Money, type MoneyInput } from "./money";
-import { calcularVacacionesDevengadas, diaComercial, diasVacacionesPorAnio } from "./calculos-hn";
+import { diaComercial, diasComerciales, diasVacacionesPorAnio } from "./calculos-hn";
+import { DIAS_ANIO_COMERCIAL } from "./decimos";
 import { CONCEPTO_ADELANTO_13, CONCEPTO_ADELANTO_14, CONCEPTO_NEGOCIACION } from "@/lib/prestaciones/anticipos";
 
 export type CausaTerminacion =
@@ -230,9 +231,12 @@ export interface EntradaLiquidacion {
    * dos veces.
    */
   preavisoOtorgado?: boolean;
-  /** Décimos del período ya liquidados, para no pagarlos dos veces. */
+  /** Proporcional de cada décimo en curso, completo (lo ya pagado va aparte). */
   decimoTerceroDevengado?: MoneyInput;
   decimoCuartoDevengado?: MoneyInput;
+  /** Lo ya PAGADO de esos décimos en la pestaña Décimos: se rebaja en su propia línea. */
+  decimoTerceroPagado?: MoneyInput;
+  decimoCuartoPagado?: MoneyInput;
   /** Salario del último período pendiente de pago. */
   salariosPendientes?: MoneyInput;
   /** Otros conceptos adeudados (horas extra pendientes, reajustes). */
@@ -263,6 +267,12 @@ export interface EntradaLiquidacion {
 
 /** Concepto con que se rebaja de la cesantía lo que entrega el Fondo de Reserva Laboral. */
 export const CONCEPTO_FONDO_RESERVA = "Fondo de Reserva Laboral, lo entrega el RAP";
+/**
+ * Lo ya pagado de cada décimo en la pestaña Décimos. No empiezan por «Décimo …»: el
+ * finiquito guardado busca el proporcional por ese prefijo.
+ */
+export const CONCEPTO_PAGADO_13 = "Ya pagado del décimo tercer mes";
+export const CONCEPTO_PAGADO_14 = "Ya pagado del décimo cuarto mes";
 
 export interface ConceptoLiquidacion {
   concepto: string;
@@ -308,6 +318,8 @@ export function calcularLiquidacion(entrada: EntradaLiquidacion): ResultadoLiqui
     preavisoOtorgado = false,
     decimoTerceroDevengado = 0,
     decimoCuartoDevengado = 0,
+    decimoTerceroPagado = 0,
+    decimoCuartoPagado = 0,
     salariosPendientes = 0,
     otrosAdeudos = 0,
     deducciones = 0,
@@ -421,7 +433,7 @@ export function calcularLiquidacion(entrada: EntradaLiquidacion): ResultadoLiqui
 
   // ── Vacaciones no gozadas ──────────────────────────────────────────────────
   // Salario ya devengado: se paga cualquiera que sea la causa de terminación.
-  const diasVacDevengados = calcularVacacionesDevengadas(fechaIngreso, fechaSalida);
+  const diasVacDevengados = vacacionesDevengadasAlSalir(t, fechaIngreso, fechaSalida);
   const diasVacSaldo = Math.max(0, diasVacDevengados - diasVacacionesGozados);
   agregar(
     "Vacaciones no gozadas",
@@ -447,8 +459,23 @@ export function calcularLiquidacion(entrada: EntradaLiquidacion): ResultadoLiqui
   agregar("Décimo tercer mes proporcional", null, money(decimoTerceroDevengado), "Decreto 112-82");
   agregar("Décimo cuarto mes proporcional", null, money(decimoCuartoDevengado), "Decreto 135-94");
 
-  // Adelantos de esos décimos ya pagados aparte: se rebajan del proporcional, sin dejarlo
-  // en negativo; lo que exceda se informa.
+  // Lo ya pagado de esos décimos va en su línea, a la vista: antes se restaba en
+  // silencio del proporcional y el finiquito no cuadraba con una hoja de cálculo.
+  const rebajarPagado = (pagadoEn: MoneyInput, devengado: MoneyInput, concepto: string, nombre: string): Money => {
+    const pagado = maximo(money(pagadoEn), 0);
+    if (!pagado.greaterThan(0)) return CERO;
+    const rebaja = redondear(minimo(pagado, maximo(money(devengado), 0)));
+    agregar(concepto, null, rebaja.negated(), "Pagado en la pestaña Décimos");
+    if (pagado.greaterThan(rebaja)) {
+      observaciones.push(`Lo pagado del ${nombre} en la pestaña Décimos (${pagado.toFixed(2)}) supera su proporcional en ${pagado.minus(rebaja).toFixed(2)}: ese exceso no se descuenta de los demás conceptos.`);
+    }
+    return rebaja;
+  };
+  const pagado13 = rebajarPagado(decimoTerceroPagado, decimoTerceroDevengado, CONCEPTO_PAGADO_13, "décimo tercer mes");
+  const pagado14 = rebajarPagado(decimoCuartoPagado, decimoCuartoDevengado, CONCEPTO_PAGADO_14, "décimo cuarto mes");
+
+  // Adelantos de esos décimos ya pagados aparte: se rebajan de lo que queda del
+  // proporcional, sin dejarlo en negativo; lo que exceda se informa.
   const rebajarAdelanto = (adelanto: MoneyInput, devengado: MoneyInput, concepto: string, nombre: string): Money => {
     const pagado = maximo(money(adelanto), 0);
     if (!pagado.greaterThan(0)) return CERO;
@@ -459,8 +486,8 @@ export function calcularLiquidacion(entrada: EntradaLiquidacion): ResultadoLiqui
     }
     return rebaja;
   };
-  const rebaja13 = rebajarAdelanto(adelantoDecimoTercero, decimoTerceroDevengado, CONCEPTO_ADELANTO_13, "décimo tercer mes");
-  const rebaja14 = rebajarAdelanto(adelantoDecimoCuarto, decimoCuartoDevengado, CONCEPTO_ADELANTO_14, "décimo cuarto mes");
+  const rebaja13 = rebajarAdelanto(adelantoDecimoTercero, money(decimoTerceroDevengado).minus(pagado13), CONCEPTO_ADELANTO_13, "décimo tercer mes");
+  const rebaja14 = rebajarAdelanto(adelantoDecimoCuarto, money(decimoCuartoDevengado).minus(pagado14), CONCEPTO_ADELANTO_14, "décimo cuarto mes");
 
   // ── Adeudos pendientes ─────────────────────────────────────────────────────
   agregar("Salarios pendientes", null, money(salariosPendientes), "Art. 367 C.T.");
@@ -500,6 +527,45 @@ export function calcularLiquidacion(entrada: EntradaLiquidacion): ResultadoLiqui
     rebajas: { negociacion: rebajaNegociacion, adelanto13: rebaja13, adelanto14: rebaja14 },
   };
 }
+
+/**
+ * Días de vacaciones devengados al salir: el derecho de cada año cumplido (Art. 346)
+ * más el proporcional del año en curso, contado en días COMERCIALES desde el último
+ * aniversario, ambos inclusive, sobre 360, como los décimos y la planilla.
+ *
+ * Antes se contaban días de calendario sobre 365.25 y sin el día de salida: del 9 de
+ * junio al 30 de noviembre daba 4.76 días en vez de los 4.78 (172 / 360 × 10) que
+ * calcula la hoja de prestaciones.
+ */
+export function vacacionesDevengadasAlSalir(t: TiempoServicio, fechaIngreso: Date, fechaSalida: Date): number {
+  if (fechaSalida < fechaIngreso) return 0;
+  let total = 0;
+  for (let anio = 1; anio <= t.aniosCompletos; anio++) total += diasVacacionesPorAnio(anio);
+  const aniversario = new Date(fechaIngreso);
+  aniversario.setUTCFullYear(fechaIngreso.getUTCFullYear() + t.aniosCompletos);
+  const dias = fechaSalida >= aniversario ? Math.min(diasComerciales(aniversario, fechaSalida), DIAS_ANIO_COMERCIAL) : 0;
+  return total + (diasVacacionesPorAnio(t.aniosCompletos + 1) * dias) / DIAS_ANIO_COMERCIAL;
+}
+
+/**
+ * Con qué salario se calculan preaviso, cesantía y vacaciones.
+ *
+ *   ORDINARIO_14_12     El salario ordinario mensual (el salario base, promediado si
+ *                       cambió en los últimos seis meses) más la parte del 13.º y del
+ *                       14.º: × 14 / 12. Es la hoja de prestaciones de los contadores
+ *                       («Salario Ordinario Promedio Mensual»). Los décimos
+ *                       proporcionales van sobre el salario ordinario, sin el factor,
+ *                       igual que en la pestaña Décimos.
+ *   PROMEDIO_DEVENGADO  Lo devengado en las planillas de los últimos seis meses (horas
+ *                       extra y demás ingresos incluidos), llevado a un mes, para todo.
+ *
+ * En ambos se puede escribir el salario a mano cuando el sistema no tiene los seis
+ * meses (una empresa que empezó a usarlo hace poco).
+ */
+export type CriterioSalarioLiquidacion = "ORDINARIO_14_12" | "PROMEDIO_DEVENGADO";
+export const CRITERIO_SALARIO_POR_OMISION: CriterioSalarioLiquidacion = "ORDINARIO_14_12";
+/** Doce salarios más el 13.º y el 14.º, repartidos en los doce meses. */
+export const FACTOR_DECIMOS = 14 / 12;
 
 /** Una línea de planilla con las fechas de su planilla. */
 export interface PeriodoDevengado {

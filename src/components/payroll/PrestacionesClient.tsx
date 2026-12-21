@@ -47,6 +47,10 @@ interface Liquidacion {
 
 interface Simulacion {
   esMicroempresa: boolean;
+  criterioSalario?: "ORDINARIO_14_12" | "PROMEDIO_DEVENGADO";
+  /** Salario ordinario antes del × 14/12; null en el criterio del promedio devengado. */
+  salarioOrdinario?: number | null;
+  /** Base de preaviso, cesantía y vacaciones. */
   salarioPromedio: number;
   salarioDiario: number;
   tiempoServicio: { dias: number; aniosCompletos: number; mesesCompletos: number };
@@ -104,7 +108,16 @@ const formVacio = {
   deducciones: "",
   liquidarPrestamos: false,
   saldoFondoReserva: "",
+  /** Con qué salario se calculan preaviso, cesantía y vacaciones. */
+  criterioSalario: "ORDINARIO_14_12" as "ORDINARIO_14_12" | "PROMEDIO_DEVENGADO",
+  /** En blanco: lo calcula el sistema. */
+  salarioMensual: "",
 };
+
+const CRITERIOS_SALARIO = [
+  { v: "ORDINARIO_14_12", l: "Salario ordinario × 14/12 (con 13.º y 14.º)" },
+  { v: "PROMEDIO_DEVENGADO", l: "Promedio de lo devengado en planillas" },
+] as const;
 
 export default function PrestacionesClient({ tabInicial, permisos, sucursales, niveles }: Props) {
   const { confirmar } = useAvisos();
@@ -168,6 +181,8 @@ export default function PrestacionesClient({ tabInicial, permisos, sucursales, n
     liquidarPrestamos: form.liquidarPrestamos,
     // En blanco: el servidor lo estima con los aportes de las planillas.
     ...(form.saldoFondoReserva !== "" ? { saldoFondoReserva: Number(form.saldoFondoReserva) } : {}),
+    criterioSalario: form.criterioSalario,
+    ...(form.salarioMensual !== "" && Number(form.salarioMensual) > 0 ? { salarioMensual: Number(form.salarioMensual) } : {}),
     guardar,
   });
 
@@ -237,7 +252,11 @@ export default function PrestacionesClient({ tabInicial, permisos, sucursales, n
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error ?? "No se pudo calcular");
-      setAviso({ ok: true, texto: `Calculado para ${d.empleados} empleado(s): ${formatCurrency(d.totalDevengado)} devengado, ${formatCurrency(d.totalIsr)} de ISR.` });
+      setAviso({
+        ok: true,
+        texto: `Calculado para ${d.empleados} empleado(s): ${formatCurrency(d.totalDevengado)} devengado, ${formatCurrency(d.totalIsr)} de ISR.` +
+          (d.yaEnFiniquito > 0 ? ` ${d.yaEnFiniquito === 1 ? "Una persona no entra: ya lo cobró" : `${d.yaEnFiniquito} personas no entran: ya lo cobraron`} en su liquidación final.` : ""),
+      });
       await cargarDecimos();
     } catch (e) {
       setAviso({ ok: false, texto: e instanceof Error ? e.message : "Error" });
@@ -346,7 +365,8 @@ export default function PrestacionesClient({ tabInicial, permisos, sucursales, n
                   <input id="liq-vac" type="number" min={0} step="0.5" className="input" placeholder="Del saldo registrado" value={form.diasVacacionesGozados} onChange={(e) => set("diasVacacionesGozados", e.target.value)} />
                 </div>
                 <div className="flex items-end">
-                  <label className="flex items-center gap-2 text-sm text-gray-700">
+                  {/* min-h-6: en el celular, todo el rótulo es el blanco de 24 px de la casilla. */}
+                  <label className="flex min-h-6 items-center gap-2 text-sm text-gray-700">
                     <input type="checkbox" checked={form.preavisoOtorgado} onChange={(e) => set("preavisoOtorgado", e.target.checked)} />
                     Se dio y se laboró el preaviso
                   </label>
@@ -367,6 +387,28 @@ export default function PrestacionesClient({ tabInicial, permisos, sucursales, n
                   <label className="mb-1 block text-xs font-medium text-gray-700" htmlFor="liq-fondo">Fondo de Reserva Laboral (saldo del RAP)</label>
                   <input id="liq-fondo" type="number" min={0} step="0.01" className="input" value={form.saldoFondoReserva} placeholder="En blanco: se estima" aria-describedby="liq-fondo-ayuda" onChange={(e) => set("saldoFondoReserva", e.target.value)} />
                   <p id="liq-fondo-ayuda" className="mt-1 text-xs text-gray-500">Se rebaja de la cesantía (Decreto 47-2024, Art. 6).</p>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gray-700" htmlFor="liq-criterio">Salario para preaviso, cesantía y vacaciones</label>
+                  <select id="liq-criterio" className="input" value={form.criterioSalario} aria-describedby="liq-criterio-ayuda" onChange={(e) => set("criterioSalario", e.target.value as typeof form.criterioSalario)}>
+                    {CRITERIOS_SALARIO.map((c) => <option key={c.v} value={c.v}>{c.l}</option>)}
+                  </select>
+                  <p id="liq-criterio-ayuda" className="mt-1 text-xs text-gray-500">
+                    {form.criterioSalario === "ORDINARIO_14_12"
+                      ? "Salario base más la parte del 13.º y 14.º. Los décimos, sobre el salario base."
+                      : "Lo devengado en las planillas de los últimos seis meses, horas extra incluidas."}
+                  </p>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gray-700" htmlFor="liq-salario">
+                    {form.criterioSalario === "ORDINARIO_14_12" ? "Salario ordinario mensual" : "Salario promedio mensual"} (opcional)
+                  </label>
+                  <input id="liq-salario" type="number" min={0} step="0.01" className="input" value={form.salarioMensual} placeholder="En blanco: lo calcula el sistema" aria-describedby="liq-salario-ayuda" onChange={(e) => set("salarioMensual", e.target.value)} />
+                  <p id="liq-salario-ayuda" className="mt-1 text-xs text-gray-500">
+                    {form.criterioSalario === "ORDINARIO_14_12"
+                      ? "Antes del × 14/12. Escríbalo si el salario base no es el que corresponde."
+                      : "Escríbalo si el sistema no tiene las planillas de los seis meses."}
+                  </p>
                 </div>
               </div>
 
@@ -393,8 +435,19 @@ export default function PrestacionesClient({ tabInicial, permisos, sucursales, n
                     </div>
                   )}
                   <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
-                    <div><dt className="text-xs text-gray-500">Tiempo de servicio</dt><dd className="text-gray-900">{simulacion.tiempoServicio.aniosCompletos} años, {simulacion.tiempoServicio.mesesCompletos - simulacion.tiempoServicio.aniosCompletos * 12} meses</dd></div>
-                    <div><dt className="text-xs text-gray-500">Salario promedio</dt><dd className="tnum text-gray-900">{formatCurrency(simulacion.salarioPromedio)}</dd></div>
+                    <div><dt className="text-xs text-gray-500">Tiempo de servicio</dt><dd className="text-gray-900">{(() => {
+                      const a = simulacion.tiempoServicio.aniosCompletos;
+                      const m = simulacion.tiempoServicio.mesesCompletos - a * 12;
+                      return `${a} ${a === 1 ? "año" : "años"}, ${m} ${m === 1 ? "mes" : "meses"}`;
+                    })()}</dd></div>
+                    {simulacion.salarioOrdinario != null ? (
+                      <>
+                        <div><dt className="text-xs text-gray-500">Salario ordinario</dt><dd className="tnum text-gray-900" data-salario-ordinario>{formatCurrency(simulacion.salarioOrdinario)}</dd></div>
+                        <div><dt className="text-xs text-gray-500">Con 13.º y 14.º (× 14/12)</dt><dd className="tnum text-gray-900" data-salario-liquidacion>{formatCurrency(simulacion.salarioPromedio)}</dd></div>
+                      </>
+                    ) : (
+                      <div><dt className="text-xs text-gray-500">Salario promedio</dt><dd className="tnum text-gray-900" data-salario-liquidacion>{formatCurrency(simulacion.salarioPromedio)}</dd></div>
+                    )}
                     <div><dt className="text-xs text-gray-500">Salario diario</dt><dd className="tnum text-gray-900">{formatCurrency(simulacion.salarioDiario)}</dd></div>
                     <div><dt className="text-xs text-gray-500">Tamaño de empresa</dt><dd className="text-gray-900">{simulacion.esMicroempresa ? "Hasta 10 trabajadores" : "Más de 10 trabajadores"}</dd></div>
                     <div><dt className="text-xs text-gray-500">Fondo de Reserva Laboral</dt><dd className="tnum text-gray-900">{formatCurrency(simulacion.saldoFondoReserva)}{simulacion.fondoReservaEstimado ? " (estimado)" : ""}</dd></div>

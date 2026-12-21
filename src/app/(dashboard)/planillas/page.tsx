@@ -22,12 +22,15 @@ import { cargarOpcionesEstructura } from "@/lib/organizacion/estructura-bd";
 import PlanillasPorPeriodo, { type FaltaEnPeriodo, type PeriodoSinGenerar } from "@/components/payroll/PlanillasPorPeriodo";
 import SeleccionPlanillas from "@/components/payroll/SeleccionPlanillas";
 import GenerarPeriodo from "@/components/payroll/GenerarPeriodo";
+import VerPorUnidad from "@/components/payroll/VerPorUnidad";
 import TableroPlanillas from "@/components/payroll/TableroPlanillas";
 import { armarTablero, columnasDelTablero, type FaltaDelTablero, type PeriodoClave } from "@/lib/payroll/tablero-planillas";
 import { agruparPorPeriodo, claveDePeriodo, nombreDePeriodo, nombreMes, type EstadoLista } from "@/lib/payroll/planillas-por-periodo";
 import { faltantesDelPeriodo } from "@/lib/payroll/faltantes-periodo-bd";
 import { nombresDeUnidades } from "@/lib/payroll/lote-planillas";
-import { COOKIE_VISTA_PLANILLA, leerVista } from "@/lib/payroll/vista-planilla";
+import { partesDePlanillas } from "@/lib/payroll/partes-planilla-bd";
+import { nombresDeNivel } from "@/lib/payroll/seleccion-planillas";
+import { COOKIE_VER_POR, COOKIE_VISTA_PLANILLA, leerVerPor, leerVista } from "@/lib/payroll/vista-planilla";
 import { ETIQUETA_TIPO_PLANILLA, TIPOS_PLANILLA, periodoQueContiene, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 import { describirComisiones, mesDeFecha, nombreMes as nombreDelMes, textoMesVentas } from "@/lib/payroll/planilla-comisiones";
@@ -151,13 +154,22 @@ export default async function PlanillasPage({
   const totales = await totalesDeLista(prisma, usuario, [...planillas, ...delTipo, ...deComisiones]);
   const cifras = (p: { id: string; totalBruto: Prisma.Decimal; totalDeducciones: Prisma.Decimal; totalNeto: Prisma.Decimal }) => totales.get(p.id) ?? p;
   const dia = (d: Date) => d.toISOString().slice(0, 10);
+  // Por grupo o por sucursal, sin importar con qué alcance se generó cada una.
+  const enPeriodos = !enLista && !enTablero && !enComisiones;
+  const galletas = await cookies();
+  const verPor = opciones.conDivisiones ? leerVerPor(galletas.get(COOKIE_VER_POR)?.value) : null;
+  const partes = enPeriodos && verPor
+    ? await partesDePlanillas(prisma, usuario, delTipo.filter((p) => !p.divisionId && !p.departamentoId).map((p) => p.id))
+    : null;
   const grupos = agruparPorPeriodo(delTipo.map((p) => ({
     id: p.id, tipo: p.tipo as TipoPlanillaPeriodo, desde: dia(p.fechaInicio), hasta: dia(p.fechaFin), estado: p.estado as EstadoLista,
     bruto: cifras(p).totalBruto, deducciones: cifras(p).totalDeducciones, neto: cifras(p).totalNeto,
     empleados: p._count.detalles, alcance: describirAlcance(p, niveles.todaLaEmpresa),
+    unidad: { grupoId: p.sucursalId, grupo: p.sucursal?.nombre ?? null, divisionId: p.divisionId, division: p.division?.nombre ?? null, departamento: p.departamento?.nombre ?? null },
+    partes: partes?.get(p.id),
   })));
   // La impresa sale en el orden en que esta persona ve la planilla.
-  const vistaPlanilla = leerVista((await cookies()).get(COOKIE_VISTA_PLANILLA)?.value);
+  const vistaPlanilla = leerVista(galletas.get(COOKIE_VISTA_PLANILLA)?.value);
 
   // ─── Lo que falta generar (fase 2) ──────────────────────────────────────────
   // En los períodos del mes más reciente y en el período en curso, para quien puede
@@ -194,11 +206,12 @@ export default async function PlanillasPage({
         }
         continue;
       }
-      if (r.faltan.length === 0 && r.fuera.length === 0) continue;
+      if (r.faltan.length === 0 && r.fuera.length === 0 && r.sinDivision.length === 0) continue;
       const nombresFaltan = nombresDeUnidades(r.faltan);
       const nombresFuera = nombresDeUnidades(r.fuera);
       faltantes[clave] = {
         faltan: r.faltan.map((u, j) => ({ nombre: nombresFaltan[j], empleados: u.empleados })),
+        sinDivision: r.sinDivision.map((u) => ({ nombre: u.grupo, empleados: u.empleados, personas: u.personas })),
         fuera: r.fuera.map((u, j) => ({ nombre: nombresFuera[j], empleados: u.empleados, personas: u.personas, planillaId: u.planilla!.id, estado: u.planilla!.estado, reabrible: u.reabrible })),
       };
     }
@@ -347,6 +360,8 @@ export default async function PlanillasPage({
             })()}
           </nav>
         ) : <span />}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {enPeriodos && verPor && grupos.reciente && <VerPorUnidad actual={verPor} grupo={niveles.sucursal} sucursal={niveles.division} />}
         <div className="inline-flex overflow-hidden rounded-lg border border-gray-200 bg-white text-sm" role="group" aria-label="Vista">
           <Link href={consulta({ vista: undefined, page: undefined })} aria-current={!enLista && !enTablero ? "page" : undefined}
             className={cn("px-3 py-1.5 font-medium", !enLista && !enTablero ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Por período</Link>
@@ -354,6 +369,7 @@ export default async function PlanillasPage({
             className={cn("border-l border-gray-200 px-3 py-1.5 font-medium", enTablero ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Tablero</Link>}
           <Link href={consulta({ vista: "lista", page: undefined })} aria-current={enLista ? "page" : undefined}
             className={cn("border-l border-gray-200 px-3 py-1.5 font-medium", enLista ? "bg-blue-50 text-gray-900" : "text-gray-500 hover:text-gray-800")}>Lista</Link>
+        </div>
         </div>
       </div>
 
@@ -421,11 +437,11 @@ export default async function PlanillasPage({
         )
       )}
 
-      {!enLista && !enTablero && !enComisiones && (
+      {enPeriodos && (
         grupos.reciente || sinGenerar ? (
-          <SeleccionPlanillas puedeImprimir={puede(usuario, "reportes.ver")} permisos={[...permisosLote]} orden={vistaPlanilla.orden} dir={vistaPlanilla.dir} horas={vistaPlanilla.horas}>
+          <SeleccionPlanillas puedeImprimir={puede(usuario, "reportes.ver")} permisos={[...permisosLote]} orden={vistaPlanilla.orden} dir={vistaPlanilla.dir} horas={vistaPlanilla.horas} niveles={nombresDeNivel(niveles)}>
             <PlanillasPorPeriodo grupos={grupos} hoy={hoy} puedeImprimir={puede(usuario, "reportes.ver")}
-              puedeGenerar={puedeCrear} verFichas={puede(usuario, "empleados.ver")} faltantes={faltantes} sinGenerar={sinGenerar} />
+              puedeGenerar={puedeCrear} verFichas={puede(usuario, "empleados.ver")} faltantes={faltantes} sinGenerar={sinGenerar} verPor={verPor} niveles={niveles} />
           </SeleccionPlanillas>
         ) : (
           <div className="panel">

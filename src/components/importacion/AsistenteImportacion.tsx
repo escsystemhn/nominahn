@@ -20,7 +20,7 @@ import FranjaCifras from "@/components/ui/FranjaCifras";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
 import { errorDePeriodo, frasePeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 import { CATEGORIAS } from "@/lib/deducciones/tipos";
-import type { InformeValidacion, ModoImportacion, RecursoImportacion, ResultadoImportacion, TipoSugerido, TotalColumna } from "@/lib/importacion/tipos";
+import type { ArchivoOtroPeriodo, DestinoArchivo, InformeValidacion, ModoImportacion, RecursoImportacion, ResultadoImportacion, TipoSugerido, TotalColumna } from "@/lib/importacion/tipos";
 import { formatMonto } from "@/lib/utils";
 
 /** Una columna nueva y lo que se decidió con ella: crear el tipo, asignarla a uno que existe (`equivalente`) o ignorarla. */
@@ -91,7 +91,8 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
   const errorPeriodo = porPeriodo ? errorDePeriodo(periodo) : null;
   const archivoDelPeriodo = `/api/exportar/${recurso}?${new URLSearchParams({ tipoPlanilla: periodo.tipo, desde: periodo.desde, hasta: periodo.hasta })}`;
 
-  async function validar(archivo: File) {
+  /** `otro`: qué hacer con un archivo de otra quincena; sin decirlo, lo propone el servidor. */
+  async function validar(archivo: File, otro: { destino: DestinoArchivo; conPropios: boolean } | null = null) {
     setCargando(true);
     setError(null);
     try {
@@ -101,6 +102,10 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
         cuerpo.append("tipoPlanilla", periodo.tipo);
         cuerpo.append("desde", periodo.desde);
         cuerpo.append("hasta", periodo.hasta);
+        if (otro) {
+          cuerpo.append("destino", otro.destino);
+          if (otro.conPropios) cuerpo.append("propios", "1");
+        }
       } else {
         cuerpo.append("modo", modo);
       }
@@ -172,8 +177,11 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
       setCargando(false);
       return;
     }
-    await validar(archivoActual);
+    await validar(archivoActual, comoEstaba());
   }
+
+  /** Al volver a revisar el mismo archivo se conserva lo que se decidió con él. */
+  const comoEstaba = () => (informe?.otroPeriodo ? { destino: informe.otroPeriodo.destino, conPropios: informe.otroPeriodo.conPropios } : null);
 
   async function cambiarColumnas(cambio: { agregar?: Array<{ cabecera: string; codigo: string }>; quitar?: string[] }) {
     const res = await fetch("/api/deducciones/columnas", {
@@ -196,7 +204,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
       setCargando(false);
       return;
     }
-    await validar(archivoActual);
+    await validar(archivoActual, comoEstaba());
   }
 
   const cambiarNuevo = (i: number, cambio: Partial<ColumnaNueva>) =>
@@ -290,7 +298,8 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                         descuenta de ese tipo en el período: escribir otro monto lo reemplaza sólo en ese período, una celda vacía no descuenta
                         nada y lo que no cambie no se toca. Antes de aplicar verá qué cambia.
                         <span className="mt-1 block text-xs text-gray-500" data-nota-formato-grupo>
-                          ¿Sube el formato por grupo? Cada hoja (Quincenal, Mensual) se aplica a su propio período; el que elija aquí no se usa.
+                          ¿Sube el formato por grupo? Cada hoja (Quincenal, Mensual) se aplica a su propio período. Si el Excel es de otra
+                          quincena y quiere usarlo de base para esta, elija aquí la nueva: al revisarlo podrá aplicarlo a ella.
                         </span>
                       </p>
                     )}
@@ -389,6 +398,10 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                 Archivo <span className="font-medium">{informe.nombreArchivo}</span>:{" "}
                 {informe.totalFilas} fila(s) leídas. Todavía no se ha guardado ningún cambio.
               </p>
+              {informe.otroPeriodo && (
+                <DeOtroPeriodo otro={informe.otroPeriodo} cargando={cargando}
+                  onCambio={(c) => { if (archivoActual) void validar(archivoActual, { destino: informe.otroPeriodo!.destino, conPropios: informe.otroPeriodo!.conPropios, ...c }); }} />
+              )}
               {informe.resumen && <p className="text-sm text-gray-700" data-resumen>{informe.resumen}</p>}
 
               {porPeriodo && leidas.length > 0 && (
@@ -679,6 +692,63 @@ function ListaIncidencias({
         <p className="text-xs mt-2 opacity-70">
           … y {incidencias.length - VISIBLES} más. Corrija estas primero: suelen repetir el mismo patrón.
         </p>
+      )}
+    </div>
+  );
+}
+
+const personas = (n: number) => (n === 1 ? "1 persona" : `${n} personas`);
+
+/**
+ * El archivo se descargó para otra quincena que la elegida: de cuál es, a cuál se aplica y si
+ * se toman sus días trabajados y sus horas extra. Cambiar algo vuelve a revisar el archivo.
+ */
+function DeOtroPeriodo({ otro, cargando, onCambio }: {
+  otro: ArchivoOtroPeriodo;
+  cargando: boolean;
+  onCambio: (c: Partial<{ destino: DestinoArchivo; conPropios: boolean }>) => void;
+}) {
+  const { dias, horas, base } = otro.propios;
+  const trae = [dias && `días trabajados distintos de ${personas(dias)}`, horas && `horas extra de ${personas(horas)}`, base && `base del RAP de ${personas(base)}`].filter(Boolean);
+  const paraElegido = otro.destino === "ELEGIDO";
+  return (
+    <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950" data-otro-periodo={otro.destino} aria-busy={cargando}>
+      <div>
+        <p className="font-medium">Este Excel es {otro.delArchivo}{otro.porGrupo ? "" : `, y se va a aplicar ${otro.elegido}`}</p>
+        <p className="mt-0.5 text-xs text-blue-900">
+          {paraElegido
+            ? "Sirve de base: entran los montos que se escribieron en el archivo. Lo de cada planilla y las cuotas de préstamos se cobran con lo que toca ahora, y lo de la quincena del archivo no cambia."
+            : "Se está aplicando a su propia quincena. Si lo quiere usar de base para la que eligió, cámbielo aquí."}
+        </p>
+      </div>
+      {otro.porGrupo && (
+        <fieldset className="divide-y divide-blue-100 rounded-md border border-blue-100 bg-white">
+          <legend className="sr-only">A qué período se aplica</legend>
+          {([
+            ["ELEGIDO", `Usarlo para ${otro.elegido.replace(/^al /, "el ").replace(/^a /, "")}`, "destino"],
+            ["SUYO", "Aplicarlo a su propio período", "suyo"],
+          ] as const).map(([valor, etiqueta, campo]) => (
+            <label key={valor} className="flex min-h-11 cursor-pointer items-start gap-2.5 px-3 py-2 text-gray-900 hover:bg-gray-50">
+              <input type="radio" name="otro-periodo-destino" className="mt-0.5 h-4 w-4 shrink-0" checked={otro.destino === valor} disabled={cargando}
+                onChange={() => onCambio({ destino: valor })} />
+              <span className="min-w-0 flex-1">
+                {etiqueta}
+                <span className="block text-xs text-gray-500">{otro.hojas.map((h) => `Hoja ${h.hoja}, ${h[campo]}`).join("; ")}.</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {paraElegido && trae.length > 0 && (
+        <label className="flex cursor-pointer items-start gap-2.5 text-gray-900" data-propios>
+          <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0" checked={otro.conPropios} disabled={cargando} onChange={(e) => onCambio({ conPropios: e.target.checked })} />
+          <span className="min-w-0 flex-1">
+            Tomar también {trae.join(" y ")}
+            <span className="block text-xs text-gray-600">
+              Márquelo sólo si ya los corrigió en el Excel para el período nuevo. Sin marcar, no se copian: suelen ser de la quincena del archivo.
+            </span>
+          </span>
+        </label>
       )}
     </div>
   );

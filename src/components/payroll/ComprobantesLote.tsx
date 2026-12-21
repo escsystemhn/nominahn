@@ -10,24 +10,29 @@
  *   Impresos: un solo PDF (`/api/planillas/comprobantes`), de todos o sólo de quienes no
  *     tienen correo, cada empleado en su hoja con las dos copias.
  *
- * Se abre desde la barra de lo marcado, desde cada período y desde cada planilla.
+ * Se abre desde la barra de lo marcado, desde cada período y desde cada planilla. Lo marcado
+ * puede ser una sola sucursal de una planilla de todo el grupo (`seleccion-planillas.ts`).
  */
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { IconoComprobante } from "@/components/payroll/IconosPlanilla";
+import { contarSeleccion, leerPieza, type NombresDeNivel } from "@/lib/payroll/seleccion-planillas";
 import { ListaProceso, VentanaLote, resumenProceso, useProcesoLote, type Paso, type Resultado } from "@/components/payroll/ProcesoLote";
 
+/** Cada cosa marcada; `id`, su clave. */
 interface PorPlanilla { id: string; nombre: string; estado: string; empleados: number; conCorreo: number }
 interface Conteo { empleados: number; sinCorreo: number; sinAprobar: number; planillas: number; detalle: PorPlanilla[] }
 
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
+const SIN_NIVELES: NombresDeNivel = { division: "sucursal", divisiones: "sucursales", sucursal: "grupo", sucursales: "grupos" };
 const cerrada = (estado: string) => estado === "APROBADA" || estado === "PAGADA";
 
-export default function ComprobantesLote({ ids, nombre, puedeEnviar, onCerrar }: {
+export default function ComprobantesLote({ ids, nombre, niveles = SIN_NIVELES, puedeEnviar, onCerrar }: {
   ids: string[];
   /** «la 2.ª quincena de noviembre de 2026», «3 planillas». */
   nombre: string;
+  niveles?: NombresDeNivel;
   /** `planillas.boletas`: sin él, sólo se imprimen. */
   puedeEnviar: boolean;
   onCerrar: (cambio: boolean) => void;
@@ -57,7 +62,7 @@ export default function ComprobantesLote({ ids, nombre, puedeEnviar, onCerrar }:
 
   const aEnviar = (conteo?.detalle ?? []).filter((x) => cerrada(x.estado) && x.conCorreo > 0);
   const correos = aEnviar.reduce((n, x) => n + x.conCorreo, 0);
-  const sinAprobarConCorreo = (conteo?.detalle ?? []).filter((x) => !cerrada(x.estado)).length;
+  const sinAprobar = (conteo?.detalle ?? []).filter((x) => !cerrada(x.estado)).map((x) => x.id);
   const aImprimir = conteo ? (soloSinCorreo ? conteo.sinCorreo : conteo.empleados) : 0;
 
   function imprimir() {
@@ -66,7 +71,9 @@ export default function ComprobantesLote({ ids, nombre, puedeEnviar, onCerrar }:
   }
 
   async function ejecutar(paso: Paso): Promise<Resultado> {
-    const r = await fetch(`/api/planillas/${paso.clave}/email`, { method: "POST" });
+    // Una sucursal de una planilla del grupo va con su clave: el servidor envía sólo a su gente.
+    const pieza = leerPieza(paso.clave);
+    const r = await fetch(`/api/planillas/${pieza?.planillaId ?? paso.clave}/email${pieza?.parte ? `?${new URLSearchParams({ parte: paso.clave })}` : ""}`, { method: "POST" });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
       // Sin servidor de correo fallarían todas por lo mismo: se para y se dice una vez.
@@ -99,15 +106,17 @@ export default function ComprobantesLote({ ids, nombre, puedeEnviar, onCerrar }:
               <h4 id="cl-correo" className="text-sm font-semibold text-gray-900">Por correo</h4>
               {correos > 0 ? (
                 <p className="text-sm text-gray-600">
-                  A cada empleado con correo: {plural(correos, "comprobante", "comprobantes")} de {plural(aEnviar.length, "planilla aprobada o pagada", "planillas aprobadas o pagadas")}.
-                  Se envían una planilla tras otra.
+                  A cada empleado con correo: {plural(correos, "comprobante", "comprobantes")} de{" "}
+                  {aEnviar.some((x) => leerPieza(x.id)?.parte)
+                    ? `${contarSeleccion(aEnviar.map((x) => x.id), niveles)}, de planillas aprobadas o pagadas. Se envían una tras otra.`
+                    : `${plural(aEnviar.length, "planilla aprobada o pagada", "planillas aprobadas o pagadas")}. Se envían una planilla tras otra.`}
                 </p>
               ) : (
                 <p className="text-sm text-gray-600">Nadie con correo en las planillas aprobadas o pagadas de lo elegido.</p>
               )}
-              {sinAprobarConCorreo > 0 && (
+              {sinAprobar.length > 0 && (
                 <p className="text-xs text-amber-900">
-                  {plural(sinAprobarConCorreo, "planilla sin aprobar no se envía", "planillas sin aprobar no se envían")}: su comprobante todavía puede cambiar.
+                  {contarSeleccion(sinAprobar, niveles, ["sin aprobar no se envía", "sin aprobar no se envían"])}: su comprobante todavía puede cambiar.
                 </p>
               )}
               <button type="button" className="btn btn-primary" disabled={correos === 0}
@@ -154,14 +163,17 @@ export default function ComprobantesLote({ ids, nombre, puedeEnviar, onCerrar }:
   );
 }
 
-/** El botón «Comprobantes de pago» de una planilla: la misma ventana, con sólo esa planilla. */
-export function BotonComprobantes({ planillaId, puedeEnviar }: { planillaId: string; puedeEnviar: boolean }) {
+/**
+ * El botón «Comprobantes de pago» de una planilla: la misma ventana, con sólo esa planilla.
+ * `parte`: viendo una sola sucursal de una planilla de varias, los de esa sucursal.
+ */
+export function BotonComprobantes({ planillaId, puedeEnviar, parte }: { planillaId: string; puedeEnviar: boolean; parte?: { clave: string; nombre: string } | null }) {
   const router = useRouter();
   const [abierto, setAbierto] = useState(false);
   return (
     <>
-      <button type="button" className="btn btn-soft" onClick={() => setAbierto(true)} data-boton-comprobantes><IconoComprobante />Comprobantes de pago</button>
-      {abierto && <ComprobantesLote ids={[planillaId]} nombre="esta planilla" puedeEnviar={puedeEnviar} onCerrar={(cambio) => { setAbierto(false); if (cambio) router.refresh(); }} />}
+      <button type="button" className="btn btn-soft" onClick={() => setAbierto(true)} data-boton-comprobantes><IconoComprobante />{parte ? `Comprobantes de ${parte.nombre}` : "Comprobantes de pago"}</button>
+      {abierto && <ComprobantesLote ids={[parte?.clave ?? planillaId]} nombre={parte?.nombre ?? "esta planilla"} puedeEnviar={puedeEnviar} onCerrar={(cambio) => { setAbierto(false); if (cambio) router.refresh(); }} />}
     </>
   );
 }

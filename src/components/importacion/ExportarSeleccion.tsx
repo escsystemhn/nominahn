@@ -24,6 +24,7 @@ import { Campo, Modal } from "@/components/ui/ModalForm";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
 import FormatoCaptura from "@/components/payroll/FormatoCaptura";
 import FormatoGrupo from "@/components/payroll/FormatoGrupo";
+import MontosDelArchivo, { useMontosDelArchivo } from "@/components/payroll/MontosDelArchivo";
 import { claveNombre } from "@/lib/organizacion/puestos";
 import { frasePeriodo, errorDePeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 import type { RecursoImportacion } from "@/lib/importacion/tipos";
@@ -96,6 +97,8 @@ export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPl
   const conFormato = recurso === "deducciones";
   const [variante, setVariante] = useState<"formato" | "grupo" | "lista">(conFormato ? "formato" : "lista");
   const enFormato = conFormato && (variante === "formato" || variante === "grupo");
+  // La lista de empleados: también con lo de un período anterior.
+  const montos = useMontosDelArchivo(c.conPeriodo && !enFormato && !errorPeriodo ? [periodo] : []);
 
   const q = new URLSearchParams({ lista: "1" });
   for (const [k, v] of Object.entries(filtros ?? {})) if (v) q.set(k, v);
@@ -161,7 +164,12 @@ export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPl
         body: JSON.stringify({
           ids: [...marcadas],
           ...(formato === "xlsx" ? { formato } : { delimitador: formato }),
-          ...(c.conPeriodo ? { tipoPlanilla: periodo.tipo, desde: periodo.desde, hasta: periodo.hasta } : {}),
+          ...(c.conPeriodo
+            ? {
+                tipoPlanilla: periodo.tipo, desde: periodo.desde, hasta: periodo.hasta,
+                montos: montos.origen, anterior: montos.origen === "ANTERIOR" ? montos.anteriorDe(periodo.tipo) : null,
+              }
+            : {}),
         }),
       });
       if (!r.ok) {
@@ -246,6 +254,8 @@ export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPl
           ))}
         </div>
       </div>
+
+      {c.conPeriodo && n > 0 && <MontosDelArchivo m={montos} nombre={`exportar-${recurso}-montos`} />}
 
       <Campo etiqueta="Formato">
         <select className="input" value={formato} onChange={(e) => setFormato(e.target.value)}>

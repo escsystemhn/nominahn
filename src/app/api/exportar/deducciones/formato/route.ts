@@ -5,7 +5,8 @@
  *                                   empleados cobran en ese tipo de planilla), y las columnas
  *                                   del formato con su orden
  *   POST { tipoPlanilla, desde, hasta, sucursalId, divisionId, departamentoIds, columnas,
- *          conMontos, horasExtra, diasTrabajados, recordar }  → el .xlsx (con `diasTrabajados`, los
+ *          montos, anterior, horasExtra, diasTrabajados, recordar }  → el .xlsx (con `montos` =
+ *          ANTERIOR, lleno con lo que se importó para el período `anterior`; con `diasTrabajados`, los
  *          días trabajados de cada quien, primero; con `horasExtra`, las horas extra del período
  *          al 25, 50, 75 y 100 % antes de las deducciones)
  *
@@ -21,7 +22,8 @@ import { conAlcance, filtroSucursales } from "@/lib/auth/alcance";
 import { audit, getClientInfo } from "@/lib/audit";
 import { parsearBody, zId } from "@/lib/http/validar";
 import { cabecerasXlsx } from "@/lib/importacion/xlsx";
-import { cargarDeduccionesDelPeriodo, cargarTiposMatriz, estadosDelPeriodo, etiquetaTipo, totalDeCelda } from "@/lib/importacion/montos-periodo";
+import { cargarTiposMatriz, etiquetaTipo, totalDeCelda } from "@/lib/importacion/montos-periodo";
+import { ORIGENES_MONTOS, cargarMontosDelArchivo, errorDeAnterior, zAnterior } from "@/lib/importacion/montos-anteriores";
 import {
   MAX_EMPLEADOS_FORMATO as MAX_EMPLEADOS,
   SIN_PII_FORMATO as SIN_PII,
@@ -52,7 +54,8 @@ const schema = z.object({
   divisionId: z.string().trim().min(1).nullable().default(null),
   departamentoIds: z.array(zId).min(1, "Marque al menos un departamento.").max(500),
   columnas: z.array(z.string().trim().min(1).max(30)).max(100),
-  conMontos: z.boolean().default(true),
+  montos: z.enum(ORIGENES_MONTOS).default("PERIODO"),
+  anterior: zAnterior.nullable().default(null),
   horasExtra: z.boolean().default(false),
   diasTrabajados: z.boolean().default(true),
   recordar: z.boolean().default(false),
@@ -127,6 +130,9 @@ export async function POST(req: NextRequest) {
   const errorPeriodo = errorDePeriodo({ desde: b.desde, hasta: b.hasta });
   if (errorPeriodo) return NextResponse.json({ error: errorPeriodo }, { status: 400 });
   const periodo = { tipo: b.tipoPlanilla, desde: b.desde, hasta: b.hasta };
+  const conMontos = b.montos !== "BLANCO";
+  const errorAnterior = b.montos === "ANTERIOR" ? errorDeAnterior(b.anterior, periodo) : null;
+  if (errorAnterior) return NextResponse.json({ error: errorAnterior }, { status: 400 });
   if (b.columnas.length === 0 && !b.horasExtra && !b.diasTrabajados) {
     return NextResponse.json({ error: "Elija al menos una columna de deducción, los días trabajados o las horas extra." }, { status: 400 });
   }
@@ -173,13 +179,11 @@ export async function POST(req: NextRequest) {
   if (empleados.length > MAX_EMPLEADOS) return NextResponse.json({ error: `Son más de ${MAX_EMPLEADOS} empleados: elija menos departamentos.` }, { status: 413 });
   if (!empleados.length) return NextResponse.json({ error: "Ningún empleado de esos departamentos cobra en este tipo de planilla." }, { status: 400 });
 
-  const estados = b.conMontos
-    ? estadosDelPeriodo(await cargarDeduccionesDelPeriodo(prisma, empleados.map((e) => e.id), columnas.map((t) => t.id), periodo), periodo)
-    : new Map();
+  const { estados, traidos } = await cargarMontosDelArchivo(prisma, empleados.map((e) => e.id), columnas.map((t) => t.id), periodo, b.montos, b.anterior);
   // Las horas de hoy: lo fijado para el período o, si no hay, lo que suman los marcajes.
-  const horasHoy = b.horasExtra && b.conMontos ? await cargarHorasDelPeriodo(prisma, empleados.map((e) => e.id), periodo) : null;
+  const horasHoy = b.horasExtra && conMontos ? await cargarHorasDelPeriodo(prisma, empleados.map((e) => e.id), periodo) : null;
   // Los días de hoy: los escritos para el período o, si no hay, sus días con derecho a salario.
-  const diasHoy = b.diasTrabajados && b.conMontos ? await cargarDiasFijados(prisma, empleados.map((e) => e.id), periodo.desde, periodo.hasta) : null;
+  const diasHoy = b.diasTrabajados && conMontos ? await cargarDiasFijados(prisma, empleados.map((e) => e.id), periodo.desde, periodo.hasta) : null;
   const porId = new Map(empleados.map((e) => [e.id, e]));
   const grupos: DepartamentoFormato[] = departamentos.sort(porCodigoYNombre).map((d) => ({
     nombre: d.nombre,
@@ -205,6 +209,9 @@ export async function POST(req: NextRequest) {
     dias: b.diasTrabajados
       ? (empleadoId) => (diasHoy ? diasHoy.get(empleadoId) ?? diasPorOmision(porId.get(empleadoId)!, periodo) : null)
       : null,
+    traidos: b.montos === "ANTERIOR" && b.anterior
+      ? { de: { tipo: periodo.tipo, ...b.anterior }, celda: (empleadoId, tipoId) => traidos.has(`${empleadoId}|${tipoId}`) }
+      : null,
   });
 
   // Las columnas elegidas quedan como el formato de la empresa, si quien descarga puede configurarlo.
@@ -219,7 +226,7 @@ export async function POST(req: NextRequest) {
     usuarioId: g.usuario.id, usuarioEmail: g.usuario.email ?? undefined,
     valorNuevo: {
       formato: "captura por sucursal", sucursal: nombreSucursal, departamentos: departamentos.length, filas: empleados.length,
-      periodo, conMontos: b.conMontos, horasExtra: b.horasExtra, diasTrabajados: b.diasTrabajados, columnas: columnas.map((t) => t.codigo), incluyePII: true, alcance: g.usuario.alcance ?? "TODO",
+      periodo, montos: b.montos, ...(b.montos === "ANTERIOR" ? { traidosDe: b.anterior, montosTraidos: traidos.size } : {}), horasExtra: b.horasExtra, diasTrabajados: b.diasTrabajados, columnas: columnas.map((t) => t.codigo), incluyePII: true, alcance: g.usuario.alcance ?? "TODO",
     },
     ip, userAgent,
   });

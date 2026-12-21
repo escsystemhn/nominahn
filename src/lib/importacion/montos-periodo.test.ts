@@ -207,7 +207,7 @@ describe("validar el archivo de montos del período", () => {
     expect(montosDe(r)[0].monto).toBe("1399.41");
   });
 
-  it("errores con su línea: empleado inexistente, repetido, fuera de alcance, inactivo y monto ilegible", () => {
+  it("errores con su línea: empleado inexistente, repetido, fuera de alcance y monto ilegible; un inactivo sólo se avisa", () => {
     const r = validarMontos([
       CAB,
       "XYZ,,,100,,",
@@ -220,7 +220,9 @@ describe("validar el archivo de montos del período", () => {
     expect(errores[0]).toMatch(/^2:No existe un empleado con código «XYZ»/);
     expect(errores[1]).toMatch(/^3:/);
     expect(errores.some((e) => /^5:El empleado ya viene en la línea 3/.test(e))).toBe(true);
-    expect(errores.some((e) => /^6:El empleado no está activo/.test(e))).toBe(true);
+    expect(errores).toHaveLength(4);
+    expect(r.incidencias.find((i) => i.severidad === "AVISO")?.mensaje).toMatch(/1 dato no se aplica porque la persona ya no está activa: 010999/);
+    expect([r.noAplicados, r.operaciones.length]).toEqual([1, 0]);
     const fuera = validarMontos([CAB, "010130,,,50,,"].join("\n"), contexto(), () => false);
     expect(fuera.incidencias[0].mensaje).toMatch(/fuera de su alcance/);
   });
@@ -237,14 +239,50 @@ describe("validar el archivo de montos del período", () => {
     expect(validarMontos("Codigo Empleado,Empleado\n010001,A", contexto(), todos).incidencias[0].mensaje).toMatch(/ninguna columna de deducción/);
   });
 
-  it("planilla del período aprobada o pagada: error; en borrador o calculada: aviso de recalcular", () => {
+  it("planilla del período pagada: se salta con aviso y no cambia; en borrador: entra, con aviso de recalcular", () => {
     const cerrada = validarMontos([CAB, "010130,,,100,,"].join("\n"), contexto({ planillas: new Map([["id-010130", { estado: "PAGADA" }]]) }), todos);
-    expect(cerrada.incidencias[0]).toMatchObject({ severidad: "ERROR" });
-    expect(cerrada.incidencias[0].mensaje).toMatch(/pagada/);
+    expect(cerrada.operaciones).toEqual([]);
+    expect([cerrada.noAplicados, cerrada.filasCerradas, cerrada.nuevos]).toEqual([1, 1, 0]);
+    expect(cerrada.incidencias[0]).toMatchObject({ severidad: "AVISO" });
+    expect(cerrada.incidencias[0].mensaje).toMatch(/su planilla ya está pagada, y el archivo sólo entra en planillas en borrador o que todavía no se han creado: 010130.*L.*0\.00 → L.*100\.00.*si el archivo es para otra quincena/);
     const borrador = validarMontos([CAB, "010130,,,100,,"].join("\n"), contexto({ planillas: new Map([["id-010130", { estado: "BORRADOR" }]]) }), todos);
     expect(borrador.operaciones).toHaveLength(1);
     expect(borrador.incidencias[0]).toMatchObject({ severidad: "AVISO" });
     expect(borrador.incidencias[0].mensaje).toMatch(/vuelva a calcularla/);
+  });
+
+  it("sólo entra en borrador o sin planilla creada: en una confirmada o aprobada se salta y dice cómo volverla a borrador", () => {
+    const con = (estado: "CALCULADA" | "APROBADA") =>
+      validarMontos([CAB, "010130,,,100,,"].join("\n"), contexto({ planillas: new Map([["id-010130", { estado }]]) }), todos);
+    const confirmada = con("CALCULADA");
+    expect([confirmada.operaciones.length, confirmada.noAplicados]).toEqual([0, 1]);
+    // No es «cerrada»: el libro por grupo no propone por su cuenta usarlo para otra quincena.
+    expect(confirmada.filasCerradas).toBe(0);
+    expect(confirmada.incidencias).toHaveLength(1);
+    expect(confirmada.incidencias[0]).toMatchObject({ severidad: "AVISO" });
+    expect(confirmada.incidencias[0].mensaje).toMatch(/ya está confirmada, y el archivo sólo entra en planillas en borrador.*pulse «Volver a borrador» y suba el archivo de nuevo/);
+    expect(con("APROBADA").incidencias[0].mensaje).toMatch(/ya está aprobada.*«Reabrir planilla», después «Volver a borrador»/);
+    expect(validarMontos([CAB, "010130,,,100,,"].join("\n"), contexto(), todos).operaciones).toHaveLength(1);
+  });
+
+  it("con unos confirmados y otros pagados, un aviso por cada caso", () => {
+    const planillas = new Map([["id-010130", { estado: "CALCULADA" as const }], ["id-010001", { estado: "PAGADA" as const }]]);
+    const r = validarMontos([CAB, "010130,,,100,,", "010001,,,50,,"].join("\n"), contexto({ planillas }), todos);
+    expect([r.operaciones.length, r.noAplicados, r.filasCerradas]).toEqual([0, 2, 1]);
+    expect(r.incidencias.flatMap((i) => /ya está (\w+)/.exec(i.mensaje)?.[1] ?? [])).toEqual(["confirmada", "pagada"]);
+  });
+
+  it("una planilla cerrada no detiene el archivo: lo de los demás sí se importa", () => {
+    const r = validarMontos([CAB, "010130,,,100,,", "010001,,,50,,"].join("\n"), contexto({ planillas: new Map([["id-010130", { estado: "APROBADA" }]]) }), todos);
+    expect(montosDe(r).map((o) => o.empleadoId)).toEqual(["id-010001"]);
+    expect(r.incidencias.filter((i) => i.severidad === "ERROR")).toEqual([]);
+    expect(r.incidencias.map((i) => i.mensaje).join(" ")).toMatch(/ya está aprobada.*Lo demás del archivo sí se importa/);
+  });
+
+  it("lo que no cambia en una planilla cerrada no se avisa", () => {
+    const r = validarMontos([CAB, "010001,A,Adm,500.00,,1000.00"].join("\n"), contexto({ planillas: new Map([["id-010001", { estado: "PAGADA" }]]) }), todos);
+    expect([r.noAplicados, r.filasCerradas, r.sinCambio]).toEqual([0, 1, 2]);
+    expect(r.incidencias).toEqual([]);
   });
 
   it("avisa cuando el empleado cobra en otro tipo de planilla", () => {
@@ -354,11 +392,11 @@ describe("columna «Base RAP (mes anterior)»", () => {
   it("no deja cambiar la base si ya hay una planilla del mes aprobada, ni ponérsela a un inactivo", () => {
     const ctx = contexto({ baseRap: baseRap({ planillasMes: new Map([["id-010001", { estado: "APROBADA" as const }]]) }) });
     const r = validarMontos([CABB, "010001,A,Adm,35000", "010999,X,Adm,20000"].join("\n"), ctx, todos);
-    const errores = r.incidencias.filter((i) => i.severidad === "ERROR").map((i) => i.mensaje);
-    expect(errores).toEqual([
-      expect.stringMatching(/planilla de noviembre de 2026 aprobada/),
-      expect.stringMatching(/no está activo/),
+    expect(r.incidencias.map((i) => `${i.severidad} ${i.mensaje}`)).toEqual([
+      expect.stringMatching(/^AVISO .*ya está aprobada.*010001.*base del RAP de noviembre de 2026/),
+      expect.stringMatching(/^AVISO .*ya no está activa: 010999/),
     ]);
+    expect(r.noAplicados).toBe(2);
     expect(r.operaciones).toEqual([]);
   });
 

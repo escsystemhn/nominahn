@@ -13,6 +13,7 @@ import {
   ventanaDevengo,
   mesDePago,
   salarioPromedioPonderado,
+  salarioBasePromedio,
   DIAS_ANIO_COMERCIAL,
   SALARIOS_MINIMOS_EXENTOS,
 } from "@/lib/payroll/decimos";
@@ -243,5 +244,37 @@ describe("salarioPromedioPonderado", () => {
   it("sin tramos devuelve cero en vez de dividir por cero", () => {
     expect(n(salarioPromedioPonderado([]))).toBe(0);
     expect(n(salarioPromedioPonderado([{ salario: 1000, dias: 0 }]))).toBe(0);
+  });
+});
+
+describe("salarioBasePromedio — sólo los días trabajados dentro de la ventana", () => {
+  // Alta por pantalla o importación: el historial arranca con «Salario inicial al
+  // ingreso», de 0 al salario, con fecha del ingreso.
+  const inicial = [{ salarioAnterior: 0, fechaCambio: d("2026-05-11") }];
+
+  it("REGRESIÓN: quien entró en mayo no promedia como si hubiera ganado 0 de enero a mayo", () => {
+    // Antes se ponderaba desde el 1 de enero, con 0 antes del ingreso: el 13.º salía casi a la mitad.
+    const p = salarioBasePromedio(15000, inicial, d("2026-05-11"), d("2026-12-31"));
+    expect(n(p)).toBe(15000);
+    const dec = calcularDecimo({ tipo: "DECIMO_TERCERO", anio: 2026, fechaIngreso: d("2026-05-11"), salarioPromedio: p });
+    expect(dec.diasComputados).toBe(230);
+    expect(n(dec.montoDevengado)).toBe(9583.33);
+  });
+
+  it("un tramo con salario 0 no se pondera aunque caiga dentro del período", () => {
+    // Fecha de ingreso corregida después del alta: el historial quedó un mes más tarde.
+    const p = salarioBasePromedio(15000, [{ salarioAnterior: 0, fechaCambio: d("2026-06-11") }], d("2026-05-11"), d("2026-12-31"));
+    expect(n(p)).toBe(15000);
+  });
+
+  it("un aumento dentro del período se pondera por los días de cada salario", () => {
+    // 1 de enero al 30 de junio con 20,000 (181 días) y del 1 de julio al 31 de diciembre con 26,000 (184).
+    const p = salarioBasePromedio(26000, [{ salarioAnterior: 20000, fechaCambio: d("2026-07-01") }], d("2026-01-01"), d("2026-12-31"));
+    expect(n(p)).toBeCloseTo((20000 * 181 + 26000 * 184) / 365, 2);
+  });
+
+  it("los cambios fuera del tramo no cuentan y sin cambios rige el salario actual", () => {
+    expect(n(salarioBasePromedio(18000, [{ salarioAnterior: 15000, fechaCambio: d("2025-03-01") }], d("2026-01-01"), d("2026-12-31")))).toBe(18000);
+    expect(n(salarioBasePromedio(18000, [], d("2026-01-01"), d("2026-12-31")))).toBe(18000);
   });
 });

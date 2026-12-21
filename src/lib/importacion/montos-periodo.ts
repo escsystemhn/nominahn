@@ -324,6 +324,22 @@ export function decidirCelda(estado: EstadoCelda | undefined, nuevo: Money, { co
   return { accion: "PONER", monto: objetivo, antes, despues: nuevo };
 }
 
+/**
+ * El archivo de una quincena usado para otra: lo que vale ahora una celda que sigue como se
+ * descargó. Lo que nadie escribió salía de una deducción de cada planilla o de una cuota, y
+ * ahora se cobra lo que toque: la cuota de un préstamo ya pagado no vuelve. Lo escrito encima
+ * de una cuota (`antes.novedad`) se queda, con la cuota de ahora en lugar de la de entonces.
+ * `traia`: lo que decía la celda al descargarse; `antes` y `hoy`, el período del archivo y el nuevo.
+ */
+export function montoDeOtroPeriodo(valor: Money, traia: number | null, antes: EstadoCelda | undefined, hoy: EstadoCelda | undefined): Money {
+  if (traia === null) return valor;
+  const escrito = antes?.novedad;
+  if (!escrito || escrito.enLugarDeCuota) return valor.equals(money(traia)) ? (hoy ? totalDeCelda(hoy) : CERO) : valor;
+  const cuota = valor.minus(escrito.monto);
+  if (cuota.lessThanOrEqualTo(0) || !(valor.equals(money(traia)) || cuota.equals(money(traia)))) return valor;
+  return escrito.monto.plus(hoy?.otros ?? CERO);
+}
+
 // ─── BASE DEL RAP A MES VENCIDO ──────────────────────────────────────────────
 //
 // Con el RAP a mes vencido (Parámetros de ley, `rap-mes-vencido.ts`), la plantilla
@@ -488,6 +504,13 @@ export interface PlanillaDelPeriodo {
 }
 
 /**
+ * Los montos sólo entran en una planilla en borrador o que todavía no se ha creado (decisión
+ * de Edbin, 2026-12-21). Confirmada, aprobada o pagada, no: hay que volverla a borrador.
+ * Es la misma regla de «Corregir a un empleado» (`bloqueoPorEstado`).
+ */
+export const admiteCambios = (p: PlanillaDelPeriodo | null | undefined): boolean => !p || p.estado === "BORRADOR";
+
+/**
  * Lo que hace falta para reconocer las columnas de un archivo de montos: los tipos, las
  * asignaciones recordadas y lo que no se importa. Lo comparte la planilla de comisiones.
  */
@@ -525,6 +548,25 @@ export interface ContextoMontos {
   exportado?: CeldasExportadas | null;
   /** Empleados con días u horas extra de este período escritos en «Corregir a un empleado». */
   registrosCorregidos?: ReadonlySet<string>;
+  /** El archivo se descargó para OTRO período y se usa para este (la quincena pasada como base de la nueva). */
+  deOtroPeriodo?: ArchivoDeOtroPeriodo | null;
+}
+
+/**
+ * Usar el archivo de una quincena para otra (pedido de Edbin, 2026-12-21). Los montos que
+ * alguien escribió se aplican al período nuevo; lo demás que traía el archivo era del suyo:
+ *  · una celda que sigue como se descargó y salía de una deducción de cada planilla o de una
+ *    cuota no se copia: en el período nuevo se cobra lo que toque ahora (la cuota de un
+ *    préstamo que ya se terminó de pagar no vuelve);
+ *  · los días trabajados, las horas extra y la base del RAP sólo se toman si se pide.
+ */
+export interface ArchivoDeOtroPeriodo {
+  /** `${empleadoId}|${tipoId}` → lo que hay en el período del archivo. */
+  estados: Map<string, EstadoCelda>;
+  /** Tomar también sus días trabajados, sus horas extra y su base del RAP. */
+  conPropios: boolean;
+  /** El período del archivo es de otro mes: su base del RAP también. */
+  otroMes: boolean;
 }
 
 /** Una base del RAP que cambia: lo que se escribe al confirmar. */
@@ -578,15 +620,28 @@ export interface ResultadoMontos {
   vaciasConMonto: number;
   /** Lo que suma cada columna de deducción, para cuadrarlo contra la hoja original. */
   totalesColumnas: TotalColumna[];
+  /** Datos que cambiaban y se saltan sin detener el archivo: planilla que ya no está en borrador, persona inactiva, cuota de préstamo. */
+  noAplicados: number;
+  /** Filas de personas cuya planilla del período ya está aprobada o pagada. */
+  filasCerradas: number;
+  /** Archivo de otro período: personas con días, horas extra o base del RAP de aquel período. */
+  propios: { dias: number; horas: number; base: number };
 }
 
 export type ComprobadorAlcance = (e: { id: string; sucursalId: string; departamentoId: string }) => boolean;
 
-const ESTADO_PLANILLA: Record<PlanillaDelPeriodo["estado"], string> = {
+export const ESTADO_PLANILLA: Record<PlanillaDelPeriodo["estado"], string> = {
   BORRADOR: "en borrador",
-  CALCULADA: "calculada",
+  CALCULADA: "confirmada",
   APROBADA: "aprobada",
   PAGADA: "pagada",
+};
+
+/** Qué hacer para que el archivo entre en una planilla que ya no está en borrador. */
+const PARA_QUE_ENTRE: Record<Exclude<PlanillaDelPeriodo["estado"], "BORRADOR">, string> = {
+  CALCULADA: "Para cambiarla, ábrala, pulse «Volver a borrador» y suba el archivo de nuevo.",
+  APROBADA: "Para cambiarla, ábrala, pulse «Reabrir planilla», después «Volver a borrador», y suba el archivo de nuevo.",
+  PAGADA: "Lo que ya se pagó no cambia: si el archivo es para otra quincena, elija ese período.",
 };
 
 // ─── ENCABEZADOS ─────────────────────────────────────────────────────────────
@@ -739,6 +794,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
   const r: ResultadoMontos = {
     operaciones: [], incidencias: [], previsualizacion: [], columnasDesconocidas: [], columnasLeidas: [], hoja: null, filasTotales: 0,
     totalFilas: 0, nuevos: 0, cambian: 0, seQuitan: 0, sinCambio: 0, sinMontos: 0, vaciasConMonto: 0, totalesColumnas: [],
+    noAplicados: 0, filasCerradas: 0, propios: { dias: 0, horas: 0, base: 0 },
   };
   const csv = parsearCsv(texto);
   if (csv.cabeceras.length === 0) {
@@ -767,7 +823,10 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     return r;
   }
   const br = ctx.baseRap ?? null;
-  const conBase = indices[CLAVE_BASE_RAP_COLUMNA] !== undefined;
+  const otro = ctx.deOtroPeriodo ?? null;
+  const traeBase = indices[CLAVE_BASE_RAP_COLUMNA] !== undefined;
+  // La base es del mes: la de otra quincena del mismo mes vale igual.
+  const conBase = traeBase && (!otro || !otro.otroMes || otro.conPropios);
   if (conBase && !br) {
     r.incidencias.push({
       linea: L, columna: ETIQUETA_BASE_RAP, severidad: "AVISO",
@@ -775,13 +834,15 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     });
   }
   const columnasTipo = ctx.tipos.filter((t) => indices[claveTipo(t.id)] !== undefined);
-  const columnasHoras = RECARGOS.filter((rc) => indices[claveHoras(rc.clave)] !== undefined);
-  const conDias = indices[CLAVE_DIAS_COLUMNA] !== undefined;
+  const traeHoras = RECARGOS.filter((rc) => indices[claveHoras(rc.clave)] !== undefined);
+  const traeDias = indices[CLAVE_DIAS_COLUMNA] !== undefined;
+  const columnasHoras = !otro || otro.conPropios ? traeHoras : [];
+  const conDias = traeDias && (!otro || otro.conPropios);
   const diasHoy = ctx.dias ?? null;
   const diasTope = diasDelTipo(ctx.periodo.tipo);
   const horasHoy = ctx.horas ?? { fijadas: new Map(), marcajes: new Map() };
   const diasPeriodo = Math.round((fecha(ctx.periodo.hasta).getTime() - fecha(ctx.periodo.desde).getTime()) / 86_400_000) + 1;
-  if (columnasTipo.length === 0 && !(conBase && br) && columnasHoras.length === 0 && !conDias) {
+  if (columnasTipo.length === 0 && !(traeBase && br) && traeHoras.length === 0 && !traeDias) {
     r.incidencias.push({
       linea: L, severidad: "ERROR",
       mensaje: r.columnasDesconocidas.length
@@ -798,6 +859,30 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
   const vaciasConMonto = { cuantas: 0, ejemplos: [] as string[] };
   /** Lo que se corrigió a mano en el sistema y este archivo cambia. */
   const corregidosAMano: string[] = [];
+  /**
+   * Lo que cambiaría y se salta. No es un error: el resto del archivo se importa igual
+   * (Edbin, 2026-12-21). Lo que ya se pagó no cambia nunca.
+   */
+  const deCerradas = new Map<Exclude<PlanillaDelPeriodo["estado"], "BORRADOR">, string[]>();
+  const deInactivos: string[] = [];
+  const deCuotas: string[] = [];
+  /** Archivo de otro período: lo de cada planilla y las cuotas que han cambiado desde entonces. */
+  const recurrentes: string[] = [];
+  /** Lo que el archivo de otro período trae y es propio de aquel: días, horas extra y base del RAP. */
+  const contarPropios = (codigo: string, celdas: readonly string[]) => {
+    const emp = ctx.empleados.get(codigo.toLowerCase());
+    // Quien ya salió o ya tiene la planilla confirmada no cuenta: lo suyo no entraría.
+    if (!emp || !alcanza(emp) || !emp.cobra || !admiteCambios(ctx.planillas.get(emp.id))) return;
+    const con = (clave: string, cuenta: (n: number) => boolean) => {
+      const bruto = celdaMonto(celdas[indices[clave]]);
+      if (v.vacia(bruto)) return false;
+      const leido = v.decimal(bruto);
+      return !leido.ok || cuenta(Number(leido.valor.toFixed(2)));
+    };
+    if (traeDias && con(CLAVE_DIAS_COLUMNA, (n) => n !== (diasHoy?.porOmision.get(emp.id) ?? diasTope))) r.propios.dias++;
+    if (traeHoras.some((rc) => con(claveHoras(rc.clave), (n) => n !== 0))) r.propios.horas++;
+    if (traeBase && br && otro!.otroMes && con(CLAVE_BASE_RAP_COLUMNA, () => true)) r.propios.base++;
+  };
   const revisarVacias = (emp: EmpleadoMatriz, celdas: readonly string[]) => {
     if (exportado) return;
     for (const t of columnasTipo) {
@@ -833,6 +918,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     /** Venía con un monto (u horas) al descargarse y llega vacía: la persona la borró. */
     const borrada = (bruto: string | undefined, columna: string) => v.vacia(bruto) && (traia(columna) ?? 0) !== 0;
     const diasBorrados = conDias && v.vacia(celdas[indices[CLAVE_DIAS_COLUMNA]]) && traia(CODIGO_DIAS) !== null;
+    if (otro && codigo) contarPropios(codigo, celdas);
     // El archivo trae a todos los empleados: sólo se importan las filas con algún monto, o
     // con alguno borrado. Una fila vacía no se toca, aunque sea de alguien inactivo o de otro código.
     const conDatos = columnasTipo.some((t) => !v.vacia(celdas[indices[claveTipo(t.id)]]) || borrada(celdas[indices[claveTipo(t.id)]], t.codigo))
@@ -873,8 +959,16 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     vistas.set(emp.id, linea);
 
     const planilla = ctx.planillas.get(emp.id);
-    const cerrada = planilla && (planilla.estado === "APROBADA" || planilla.estado === "PAGADA");
+    const cerrada = planilla && !admiteCambios(planilla);
+    if (planilla?.estado === "APROBADA" || planilla?.estado === "PAGADA") r.filasCerradas++;
     let cambiaAlgo = false;
+    /** Si el dato no se puede tocar (inactivo o planilla que ya no está en borrador), lo anota y dice que sí se salta. */
+    const seSalta = (dato: string, estadoCerrado: PlanillaDelPeriodo["estado"] | null = cerrada ? planilla.estado : null): boolean => {
+      if (!emp.cobra) deInactivos.push(`${emp.codigo} ${emp.nombre}, ${dato}`);
+      else if (estadoCerrado && estadoCerrado !== "BORRADOR") deCerradas.set(estadoCerrado, [...(deCerradas.get(estadoCerrado) ?? []), `${emp.codigo} ${emp.nombre}, ${dato}`]);
+      else return false;
+      return true;
+    };
     revisarVacias(emp, celdas);
 
     // Días trabajados: lo primero del archivo y de la vista previa.
@@ -896,14 +990,12 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
             });
           }
           if (d.accion === "IGUAL") r.sinCambio++;
-          else if (!emp.cobra) error("El empleado no está activo: no se le pueden poner días trabajados.", ETIQUETA_DIAS);
-          else if (emp.tipoPlanilla !== ctx.periodo.tipo) {
+          else if (emp.cobra && emp.tipoPlanilla !== ctx.periodo.tipo) {
             r.incidencias.push({
               linea, columna: ETIQUETA_DIAS, severidad: "AVISO",
               mensaje: `${emp.codigo} cobra en planilla ${emp.tipoPlanilla.toLowerCase()}: sus días trabajados se escriben en el formato de esa planilla. Se ignoran.`,
             });
-          } else if (cerrada) error(`La planilla de este período ya está ${ESTADO_PLANILLA[planilla.estado]}: sus días trabajados no se pueden cambiar.`, ETIQUETA_DIAS);
-          else {
+          } else if (!seSalta(`días trabajados: ${textoDias(d.antes)} → ${textoDias(d.despues)}`)) {
             cambiaAlgo = true;
             const referencia = `${emp.codigo} ${emp.nombre}, días trabajados`;
             const tipoCambio = d.accion === "QUITAR" ? "QUITAR" : fijado === null ? "CREAR" : "ACTUALIZAR";
@@ -946,9 +1038,7 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       }
       const primera = RECARGOS.find((rc) => rc.clave in horas);
       if (primera) {
-        if (!emp.cobra) error("El empleado no está activo: no se le pueden poner horas extra.", primera.etiqueta);
-        else if (cerrada) error(`La planilla de este período ya está ${ESTADO_PLANILLA[planilla.estado]}: sus horas extra no se pueden cambiar.`, primera.etiqueta);
-        else {
+        if (!seSalta(`horas extra: ${notas.join("; ")}`)) {
           cambiaAlgo = true;
           const referencia = `${emp.codigo} ${emp.nombre}, horas extra`;
           const tipoCambio = fijada ? "ACTUALIZAR" : "CREAR";
@@ -978,18 +1068,27 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       if (v.vacia(bruto) && !seBorro) continue;
       const leido = seBorro ? { ok: true as const, valor: CERO } : v.decimal(bruto, { min: 0, max: MONTO_MAXIMO });
       if (!leido.ok) { error(leido.error, etiquetaTipo(t)); continue; }
-      const nuevo = leido.valor;
-      const decision = decidirCelda(ctx.estados.get(`${emp.id}|${t.id}`), nuevo);
+      const estadoHoy = ctx.estados.get(`${emp.id}|${t.id}`);
+      let nuevo = leido.valor;
+      if (otro && !seBorro && !exportado?.traidas?.has(claveExportada(codigo, t.codigo))) {
+        const ahora = montoDeOtroPeriodo(nuevo, traia(t.codigo), otro.estados.get(`${emp.id}|${t.id}`), estadoHoy);
+        if (!ahora.equals(nuevo)) {
+          recurrentes.push(`${emp.codigo}, ${nombreTipo(t)}: el archivo dice ${lempiras(nuevo)} y ahora toca ${lempiras(ahora)}`);
+          nuevo = ahora;
+        }
+      }
+      const decision = decidirCelda(estadoHoy, nuevo);
       if (decision.accion === "IGUAL") { r.sinCambio++; continue; }
+      if (seSalta(`${nombreTipo(t)}: ${lempiras(estadoHoy ? totalDeCelda(estadoHoy) : CERO)} → ${lempiras(nuevo)}`)) continue;
       if (decision.accion === "ERROR") {
-        const cuotas = ctx.estados.get(`${emp.id}|${t.id}`)?.otros ?? CERO;
+        const cuotas = estadoHoy?.otros ?? CERO;
+        // En el archivo de otro período no es un error de quien lo sube: la cuota es de ahora.
+        if (otro) { deCuotas.push(`${emp.codigo}, ${nombreTipo(t)}: el archivo dice ${lempiras(nuevo)} y se cobran ${lempiras(cuotas)}`); continue; }
         error(seBorro
           ? `Borró el monto, pero este tipo lleva ${lempiras(cuotas)} en cuotas de préstamo o descuentos a plazo, que siguen su curso: desde un archivo no se quitan. ${PARA_CORREGIR_LA_CUOTA} Si no, vuelva a escribir ${lempiras(cuotas)}.`
           : decision.mensaje, etiquetaTipo(t));
         continue;
       }
-      if (!emp.cobra) { error("El empleado no está activo: no se le pueden poner montos.", etiquetaTipo(t)); continue; }
-      if (cerrada) { error(`La planilla de este período ya está ${ESTADO_PLANILLA[planilla.estado]}: sus deducciones no se pueden cambiar.`, etiquetaTipo(t)); continue; }
       // La ficha con «Deducir RAP» apagado no retiene RAP: lo escrito no se guarda.
       if (esRap(t) && emp.aplicaRap === false && !decision.despues.isZero()) {
         r.incidencias.push({
@@ -1045,12 +1144,9 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
       }
       const decision = legible ? decidirBaseRap(br.importadas.get(emp.id) ?? null, br.automaticas.get(emp.id) ?? CERO, nuevo) : null;
       const planillaMes = br.planillasMes.get(emp.id);
-      const cerradaMes = planillaMes && (planillaMes.estado === "APROBADA" || planillaMes.estado === "PAGADA");
+      const cerradaMes = planillaMes && !admiteCambios(planillaMes);
       if (decision?.accion === "IGUAL") r.sinCambio++;
-      else if (decision && !emp.cobra) error("El empleado no está activo: no se le puede poner base del RAP.", columna);
-      else if (decision && cerradaMes) {
-        error(`Ya hay una planilla de ${nombreMes(br.mes)} ${ESTADO_PLANILLA[planillaMes.estado]}: la base del RAP de ese mes no se puede cambiar.`, columna);
-      } else if (decision) {
+      else if (decision && !seSalta(`base del RAP de ${nombreMes(br.mes)}: ${lempiras(decision.antes)} → ${lempiras(decision.despues)}`, cerradaMes ? planillaMes.estado : null)) {
         const referencia = `${emp.codigo} ${emp.nombre}, base del RAP de ${nombreMes(br.mes)}`;
         const tipoCambio = decision.accion === "QUITAR" ? "QUITAR" : br.importadas.has(emp.id) ? "ACTUALIZAR" : "CREAR";
         if (tipoCambio === "CREAR") r.nuevos++;
@@ -1098,6 +1194,35 @@ export function validarMontos(texto: string, ctx: ContextoMontos, alcanza: Compr
     r.incidencias.push({
       linea: L, columna: c.cabecera, severidad: "AVISO",
       mensaje: `La columna suma ${lempiras(money(c.total))} en las filas de empleados, pero la fila de totales del archivo dice ${lempiras(money(c.delArchivo))} (${diferencia.isNegative() ? "faltan" : "sobran"} ${lempiras(diferencia.abs())}). Revise que no falte ni sobre una fila, o que el total del archivo no esté desactualizado.`,
+    });
+  }
+  r.noAplicados = [...deCerradas.values()].flat().length + deInactivos.length + deCuotas.length;
+  const algunos = (lista: readonly string[]) => `${lista.slice(0, 5).join("; ")}${lista.length > 5 ? `; y ${lista.length - 5} más` : ""}`;
+  const datos = (n: number) => (n === 1 ? "1 dato no se aplica" : `${n} datos no se aplican`);
+  const loDemas = r.operaciones.length ? " Lo demás del archivo sí se importa." : "";
+  for (const [estado, lista] of deCerradas) {
+    r.incidencias.push({
+      linea: L, severidad: "AVISO",
+      mensaje: `${datos(lista.length)} porque ${lista.length === 1 ? "su planilla" : "la planilla de esas personas"} ya está ${ESTADO_PLANILLA[estado]}, y el archivo sólo entra en planillas en borrador o que todavía no se han creado: ${algunos(lista)}. ${PARA_QUE_ENTRE[estado]}${loDemas}`,
+    });
+  }
+  if (deInactivos.length) {
+    r.incidencias.push({
+      linea: L, severidad: "AVISO",
+      mensaje: `${datos(deInactivos.length)} porque la persona ya no está activa: ${algunos(deInactivos)}.${loDemas}`,
+    });
+  }
+  if (deCuotas.length) {
+    r.incidencias.push({
+      linea: L, severidad: "AVISO",
+      mensaje: `${datos(deCuotas.length)} porque es menos que la cuota de préstamo que toca en este período: ${algunos(deCuotas)}. ${PARA_CORREGIR_LA_CUOTA}`,
+    });
+  }
+  if (recurrentes.length) {
+    const n = recurrentes.length;
+    r.incidencias.push({
+      linea: L, severidad: "AVISO",
+      mensaje: `${n === 1 ? "Un monto del archivo era" : `${n} montos del archivo eran`} de una deducción de cada planilla o de una cuota de préstamo que desde entonces cambió: no se ${n === 1 ? "copia" : "copian"}, se cobra lo que toca ahora (${algunos(recurrentes)}).`,
     });
   }
   if (corregidosAMano.length) {
@@ -1348,10 +1473,10 @@ export interface OpcionesAplicar {
   corregido?: boolean;
 }
 
-/** Nada se escribe si, mientras se revisaba, la planilla de alguno quedó aprobada o pagada. */
+/** Nada se escribe si, mientras se revisaba, la planilla de alguno dejó de estar en borrador. */
 async function exigirAbierta(tx: Prisma.TransactionClient, empleadoIds: readonly string[], periodo: Pick<PeriodoPlanilla, "desde" | "hasta">, o: OpcionesAplicar): Promise<void> {
   const planillas = await cargarPlanillasDelPeriodo(tx, empleadoIds, periodo);
-  const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
+  const cerrada = [...planillas.values()].find((p) => !admiteCambios(p));
   if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de este período quedó ${ESTADO_PLANILLA[cerrada.estado]}. ${o.corregido ? "No se guardó nada." : "Vuelva a subir el archivo."}`);
 }
 
@@ -1439,7 +1564,7 @@ export async function aplicarBasesRap(
     const delMes = operaciones.filter((o) => o.mes === mes);
     const rango = rangoMes(mes);
     const planillas = await cargarPlanillasDelPeriodo(tx, delMes.map((o) => o.empleadoId), { desde: dia(rango.desde), hasta: dia(rango.hasta) });
-    const cerrada = [...planillas.values()].find((p) => p.estado === "APROBADA" || p.estado === "PAGADA");
+    const cerrada = [...planillas.values()].find((p) => !admiteCambios(p));
     if (cerrada) throw new ErrorMontos(`Mientras revisaba, una planilla de ${nombreMes(mes)} quedó ${ESTADO_PLANILLA[cerrada.estado]}. Vuelva a subir el archivo.`);
 
     const { anio, mes: m } = partesMes(mes);
@@ -1594,8 +1719,14 @@ export function armarMatriz(
   estados: Map<string, EstadoCelda>,
   baseRap: ContextoBaseRap | null = null,
   /** Con la columna de días trabajados: lo que dirá la celda de cada empleado. */
-  dias: { tipo: PeriodoPlanilla["tipo"]; valor: (empleadoId: string) => number | null } | null = null
-): { columnas: ColumnaCsv[]; filas: string[][]; total: Money; exportado: Array<{ codigo: string; columna: string; valor: number }> } {
+  dias: { tipo: PeriodoPlanilla["tipo"]; valor: (empleadoId: string) => number | null } | null = null,
+  /** `${empleadoId}|${tipoId}` de los montos traídos de un período anterior (`montos-anteriores.ts`). */
+  traidos: ReadonlySet<string> | null = null
+): {
+  columnas: ColumnaCsv[]; filas: string[][]; total: Money; exportado: Array<{ codigo: string; columna: string; valor: number; traida?: boolean }>;
+  /** `${fila}|${columna}` de las celdas traídas, desde cero: van con otro fondo. */
+  resaltadas: Set<string>;
+} {
   const montos = empleados.map((e) => tipos.map((t) => {
     const estado = estados.get(`${e.id}|${t.id}`);
     return estado ? totalDeCelda(estado) : CERO;
@@ -1617,10 +1748,15 @@ export function armarMatriz(
   // Lo que trae cada celda: al subirlo, un monto (o los días) que venía y llega vacío se borró a propósito.
   const exportado = empleados.flatMap((e, i) => [
     ...(dias && dias.valor(e.id) !== null ? [{ codigo: e.codigo, columna: CODIGO_DIAS, valor: dias.valor(e.id)! }] : []),
-    ...orden.filter((j) => !montos[i][j].isZero()).map((j) => ({ codigo: e.codigo, columna: tipos[j].codigo, valor: Number(montos[i][j].toFixed(2)) })),
+    ...orden.filter((j) => !montos[i][j].isZero()).map((j) => ({
+      codigo: e.codigo, columna: tipos[j].codigo, valor: Number(montos[i][j].toFixed(2)), ...(traidos?.has(`${e.id}|${tipos[j].id}`) ? { traida: true } : {}),
+    })),
   ]);
+  const antes = columnas.length - deTipos.length;
+  const resaltadas = new Set(!traidos ? [] : empleados.flatMap((e, i) =>
+    orden.flatMap((j, k) => (traidos.has(`${e.id}|${tipos[j].id}`) && !montos[i][j].isZero() ? [`${i}|${antes + k}`] : []))));
   // El total es de deducciones: la base no suma.
-  return { columnas, filas, total: sumar(...montos.flat()), exportado };
+  return { columnas, filas, total: sumar(...montos.flat()), exportado, resaltadas };
 }
 
 /** Lo que dicen las instrucciones de la columna de la retención RAP (también el formato de captura). */

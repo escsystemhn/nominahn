@@ -102,6 +102,47 @@ describe("sucursales sin planilla en un período", () => {
     for (const b of ["Recalcular", "Volver a borrador", "Reabrir planilla", "Reabrir para corregir"]) expect(acciones).toMatch(new RegExp(`^\\s*${b}\\s*$`, "m"));
   });
 
+  it("quien no tiene sucursal en un grupo que sí las usa no arrastra a todo el grupo", () => {
+    const suelto = emp("7", null, null);
+    const de = (u: ReturnType<typeof unidadesSinPlanilla>) => u.map((x) => [x.nombre, x.empleados, x.sinDivision, x.planilla?.id ?? null]);
+    // Antes salía como «Grupo Uno» para generar, y su planilla era la de las tres sucursales.
+    expect(de(unidadesSinPlanilla([...empleados, suelto], new Set(), [], true))).toEqual([
+      ["Grupo Dos", 1, false, null], ["Centro", 1, false, null], ["Grupo Uno", 1, true, null], ["Norte", 2, false, null], ["Sur", 2, false, null],
+    ]);
+    // Con un filtro que sólo lo deja a él, igual: lo dice el resto del grupo.
+    expect(de(unidadesSinPlanilla([suelto], new Set(), [], true, ["g1"]))).toEqual([["Grupo Uno", 1, true, null]]);
+    expect(de(unidadesSinPlanilla([suelto], new Set(), planillas, true))).toEqual([["Grupo Uno", 1, true, null]]);
+    // Un grupo donde nadie tiene sucursal se genera entero, como siempre.
+    expect(de(unidadesSinPlanilla([suelto], new Set(), [], true))).toEqual([["Grupo Uno", 1, false, null]]);
+  });
+
+  it("si la planilla es de todo el grupo o de toda la empresa, le toca ésa y no otra de su sucursal", () => {
+    const grupo: PlanillaDelPeriodo = { id: "pG", estado: "PAGADA", empresaId: "e1", sucursalId: "g1", divisionId: null, departamentoId: null,
+      conGenteDe: [{ sucursalId: "g1", divisionId: "dN" }, { sucursalId: "g1", divisionId: "dS" }, { sucursalId: "g1", divisionId: "dC" }] };
+    const nuevos = new Set(["1", "2", "3", "5", "6"]); // falta uno de Sur
+    expect(unidadesSinPlanilla(empleados, nuevos, [grupo], true).map((x) => [x.nombre, x.divisionId, x.empleados, x.planilla?.id])).toEqual([["Grupo Uno", null, 1, "pG"]]);
+    const empresa: PlanillaDelPeriodo = { id: "pE", estado: "BORRADOR", empresaId: "e1", sucursalId: null, divisionId: null, departamentoId: null, conGenteDe: [...grupo.conGenteDe!, { sucursalId: "g2", divisionId: null }] };
+    // Uno de cada grupo, en un solo aviso: es una sola planilla.
+    expect(unidadesSinPlanilla(empleados, new Set(["1", "2", "3", "5"]), [empresa], true).map((x) => [x.nombre, x.empleados, x.planilla?.id])).toEqual([["Toda la empresa", 2, "pE"]]);
+    // Anulada o de un departamento, no cuenta.
+    expect(unidadesSinPlanilla(empleados, nuevos, [{ ...grupo, estado: "ANULADA" }], true)[0]).toMatchObject({ nombre: "Sur", planilla: null });
+    expect(unidadesSinPlanilla(empleados, nuevos, [{ ...grupo, departamentoId: "x" }], true)[0]).toMatchObject({ nombre: "Sur", planilla: null });
+  });
+
+  it("si en la planilla del grupo o de la empresa no hay nadie de su sucursal, la suya se genera aparte", () => {
+    // Sur entera sin pagar, con una planilla del grupo que sólo tiene gente de Norte y Centro: no choca con nadie.
+    const conGenteDe = [{ sucursalId: "g1", divisionId: "dN" }, { sucursalId: "g1", divisionId: "dC" }];
+    const enElla = new Set(["1", "2", "5", "6"]);
+    const base = { estado: "APROBADA" as const, empresaId: "e1", divisionId: null, departamentoId: null, conGenteDe };
+    for (const p of [{ ...base, id: "pG", sucursalId: "g1" }, { ...base, id: "pE", sucursalId: null }]) {
+      expect(unidadesSinPlanilla(empleados, enElla, [p], true).map((x) => [x.nombre, x.divisionId, x.empleados, x.planilla])).toEqual([["Sur", "dS", 2, null]]);
+    }
+    // Sin el nivel División se mira el grupo.
+    const deTodos: PlanillaDelPeriodo = { ...base, id: "pE", sucursalId: null };
+    expect(unidadesSinPlanilla(empleados, new Set(["1", "2", "3", "4", "5"]), [deTodos], false).map((x) => [x.nombre, x.planilla])).toEqual([["Grupo Dos", null]]);
+    expect(unidadesSinPlanilla(empleados, new Set(["1", "2", "5", "6"]), [deTodos], false).map((x) => [x.nombre, x.planilla?.id])).toEqual([["Toda la empresa", "pE"]]);
+  });
+
   it("sin el nivel División, la unidad es el grupo", () => {
     const u = unidadesSinPlanilla(empleados, new Set(), [], false);
     expect(u.map((x) => [x.nombre, x.empleados, x.divisionId])).toEqual([["Grupo Dos", 1, null], ["Grupo Uno", 5, null]]);

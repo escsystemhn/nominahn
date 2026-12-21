@@ -9,28 +9,54 @@
  *
  * Las casillas y los botones los dibuja el servidor (`PlanillasPorPeriodo`):
  * `data-sel-planilla` (con su neto, estado, nombre y período), `data-sel-periodo` para
- * marcar un período entero y `data-lote` en los botones de cada período. Aquí sólo se
- * escuchan.
+ * marcar un período entero, `data-sel-grupo` para las planillas de un grupo (`data-grupo`)
+ * y `data-lote` en los botones de cada período. Aquí sólo se escuchan.
+ *
+ * `data-sel-parte` es una sucursal de una planilla de todo el grupo (`data-de-planilla`,
+ * 2026-12-21): sirve para imprimir, los comprobantes y el banco. Con todas marcadas, lo
+ * marcado es la planilla; con algunas, sólo ellas, y lo que cambia el estado no las cuenta,
+ * porque el estado es de la planilla entera.
+ *
+ * Lo marcado es lo que se ve marcado: al cambiar de filtro o de vista el servidor dibuja
+ * otras filas, y una planilla que ya no está deja de contar (antes seguía en la barra).
  */
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Modal } from "@/components/ui/ModalForm";
 import ArchivoBanco from "@/components/payroll/ArchivoBanco";
 import ComprobantesLote from "@/components/payroll/ComprobantesLote";
 import { IconoComprobante, IconoImprimir } from "@/components/payroll/IconosPlanilla";
 import { ListaProceso, PieProceso, VentanaLote, resumenProceso, useProcesoLote, type Paso, type Resultado } from "@/components/payroll/ProcesoLote";
-import { ACCIONES_LOTE, accionesDisponibles, repartirLote, type AccionLote } from "@/lib/payroll/lote-planillas";
+import { ACCIONES_LOTE, accionesDisponibles, repartirLote, unirNombres, type AccionLote } from "@/lib/payroll/lote-planillas";
 import type { EstadoLista } from "@/lib/payroll/planillas-por-periodo";
+import { contarSeleccion, leerPieza, type NombresDeNivel } from "@/lib/payroll/seleccion-planillas";
 import { formatCurrency } from "@/lib/utils";
 
 type Lote = { tipo: "imprimir" | "comprobantes"; ids: string[]; nombre: string };
+/** `id`: la clave de lo marcado (`seleccion-planillas.ts`), una planilla o una parte de ella. */
 interface Marcada { id: string; neto: number; estado: EstadoLista; nombre: string; periodo: string }
 
+const esParte = (m: { id: string }) => !!leerPieza(m.id)?.parte;
+const marcadaDe = (id: string, c: HTMLInputElement): Marcada => ({
+  id,
+  neto: Number(c.dataset.neto || 0),
+  estado: (c.dataset.estado ?? "BORRADOR") as EstadoLista,
+  nombre: c.dataset.nombre ?? "",
+  periodo: c.dataset.periodoNombre ?? "",
+});
+
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
+/** Las casillas de las sucursales en que se reparte una planilla. */
+const partesDe = (r: HTMLElement, planillaId: string) => [...r.querySelectorAll<HTMLInputElement>("input[data-sel-parte]")].filter((x) => x.dataset.dePlanilla === planillaId);
+/** Marca o desmarca una planilla con todas sus sucursales. */
+function poner(r: HTMLElement, c: HTMLInputElement, valor: boolean) {
+  c.checked = valor;
+  for (const x of partesDe(r, c.dataset.selPlanilla!)) x.checked = valor;
+}
 const abrir = (url: string) => window.open(url, "_blank", "noopener");
 
-function DialogoImprimir({ lote, orden, dir, horas, onCerrar }: { lote: Lote; orden: string; dir: string; horas: string; onCerrar: () => void }) {
+function DialogoImprimir({ lote, orden, dir, horas, niveles, onCerrar }: { lote: Lote; orden: string; dir: string; horas: string; niveles: NombresDeNivel; onCerrar: () => void }) {
   const [completo, setCompleto] = useState(true);
   const [papel, setPapel] = useState("LEGAL");
   function aceptar() {
@@ -45,7 +71,7 @@ function DialogoImprimir({ lote, orden, dir, horas, onCerrar }: { lote: Lote; or
     onCerrar();
   }
   return (
-    <Modal titulo={`Imprimir ${plural(lote.ids.length, "planilla", "planillas")}`} error={null} cargando={false} puedeGuardar textoGuardar="Abrir el PDF" onCerrar={onCerrar} onGuardar={aceptar}>
+    <Modal titulo={`Imprimir ${contarSeleccion(lote.ids, niveles)}`} error={null} cargando={false} puedeGuardar textoGuardar="Abrir el PDF" onCerrar={onCerrar} onGuardar={aceptar}>
       <p className="text-sm text-gray-600">Un solo PDF de {lote.nombre}, listo para imprimir.</p>
       <fieldset className="space-y-2" data-opciones-imprimir>
         <legend className="sr-only">Qué imprimir</legend>
@@ -141,16 +167,21 @@ function DialogoAccion({ accion, marcadas, onCerrar }: { accion: AccionLote; mar
   );
 }
 
-function DialogoBanco({ ids, onCerrar }: { ids: string[]; onCerrar: () => void }) {
+function DialogoBanco({ ids, niveles, onCerrar }: { ids: string[]; niveles: NombresDeNivel; onCerrar: () => void }) {
   return (
     <VentanaLote titulo="Archivo del banco" onEscape={onCerrar} pie={<button type="button" className="btn btn-ghost" onClick={onCerrar}>Cerrar</button>}>
-      <p className="text-sm text-gray-600">Un solo archivo con el pago de {plural(ids.length, "la planilla aprobada o pagada", "las planillas aprobadas o pagadas")} que marcó.</p>
+      <p className="text-sm text-gray-600">
+        Un solo archivo con el pago de{" "}
+        {ids.some((id) => esParte({ id }))
+          ? `${contarSeleccion(ids, niveles)}. De cada ${niveles.division} lleva sólo a su gente, no a toda la planilla.`
+          : ids.length === 1 ? "la planilla aprobada o pagada que marcó." : `las ${ids.length} planillas aprobadas o pagadas que marcó.`}
+      </p>
       <ArchivoBanco base={`/api/planillas/archivo-banco?ids=${ids.join(",")}`} enVentana />
     </VentanaLote>
   );
 }
 
-export default function SeleccionPlanillas({ children, puedeImprimir, permisos, orden, dir, horas = "total" }: {
+export default function SeleccionPlanillas({ children, puedeImprimir, permisos, orden, dir, horas = "total", niveles }: {
   children: React.ReactNode;
   puedeImprimir: boolean;
   /** Los de nómina que tiene la cuenta: decide qué acciones por lote se ofrecen. */
@@ -160,10 +191,12 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
   dir: string;
   /** «recargo»: con las horas extra separadas por recargo, como en la vista de la planilla. */
   horas?: string;
+  niveles: NombresDeNivel;
 }) {
   const router = useRouter();
   const raiz = useRef<HTMLDivElement>(null);
   const [marcadas, setMarcadas] = useState<Map<string, Marcada>>(new Map());
+  const ultimas = useRef<ReadonlySet<string>>(new Set());
   const [lote, setLote] = useState<Lote | null>(null);
   const [accion, setAccion] = useState<AccionLote | null>(null);
   const [banco, setBanco] = useState<string[] | null>(null);
@@ -172,29 +205,52 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
     const r = raiz.current;
     if (!r) return;
     const m = new Map<string, Marcada>();
-    r.querySelectorAll<HTMLInputElement>("input[data-sel-planilla]:checked").forEach((c) => m.set(c.dataset.selPlanilla!, {
-      id: c.dataset.selPlanilla!,
-      neto: Number(c.dataset.neto || 0),
-      estado: (c.dataset.estado ?? "BORRADOR") as EstadoLista,
-      nombre: c.dataset.nombre ?? "",
-      periodo: c.dataset.periodoNombre ?? "",
-    }));
-    // La casilla de cada período: marcada si están todas, a medias si sólo algunas.
-    r.querySelectorAll<HTMLInputElement>("input[data-sel-periodo]").forEach((h) => {
-      const filas = [...r.querySelectorAll<HTMLInputElement>("input[data-sel-planilla]")].filter((f) => f.dataset.periodo === h.dataset.selPeriodo);
-      const n = filas.filter((f) => f.checked).length;
-      h.checked = n > 0 && n === filas.length;
-      h.indeterminate = n > 0 && n < filas.length;
+    const todas = [...r.querySelectorAll<HTMLInputElement>("input[data-sel-planilla]")];
+    for (const c of todas) {
+      const id = c.dataset.selPlanilla!;
+      // La que se reparte en sucursales: marcada si lo están todas; si no, cuentan sólo las marcadas.
+      const partes = partesDe(r, id);
+      if (partes.length) {
+        const n = partes.filter((x) => x.checked).length;
+        c.checked = n === partes.length;
+        c.indeterminate = n > 0 && !c.checked;
+        if (c.indeterminate) for (const x of partes) if (x.checked) m.set(x.dataset.selParte!, marcadaDe(x.dataset.selParte!, x));
+      }
+      if (c.checked) m.set(id, marcadaDe(id, c));
+    }
+    // La casilla de cada período y de cada grupo: marcada si están todas, a medias si sólo algunas.
+    r.querySelectorAll<HTMLInputElement>("input[data-sel-periodo], input[data-sel-grupo]").forEach((h) => {
+      const filas = todas.filter((f) => (h.dataset.selGrupo !== undefined ? f.dataset.grupo === h.dataset.selGrupo : f.dataset.periodo === h.dataset.selPeriodo));
+      h.checked = filas.length > 0 && filas.every((f) => f.checked);
+      h.indeterminate = !h.checked && filas.some((f) => f.checked || f.indeterminate);
     });
+    ultimas.current = new Set(m.keys());
     setMarcadas(m);
   }, []);
 
+  // El servidor dibujó otra lista: lo que sigue a la vista conserva su marca; lo demás ya no cuenta.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (ultimas.current.size === 0) return;
+      const r = raiz.current;
+      if (!r) return;
+      r.querySelectorAll<HTMLInputElement>("input[data-sel-planilla]").forEach((c) => { if (ultimas.current.has(c.dataset.selPlanilla!)) poner(r, c, true); });
+      r.querySelectorAll<HTMLInputElement>("input[data-sel-parte]").forEach((c) => { if (ultimas.current.has(c.dataset.selParte!)) c.checked = true; });
+      sincronizar();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [children, sincronizar]);
+
   function alCambiar(e: React.ChangeEvent<HTMLDivElement>) {
     const t = e.target as HTMLInputElement;
-    if (t.dataset.selPeriodo !== undefined) {
-      raiz.current?.querySelectorAll<HTMLInputElement>("input[data-sel-planilla]").forEach((c) => { if (c.dataset.periodo === t.dataset.selPeriodo) c.checked = t.checked; });
-    }
-    if (t.dataset.selPeriodo !== undefined || t.dataset.selPlanilla !== undefined) sincronizar();
+    const r = raiz.current;
+    if (!r) return;
+    const { selPeriodo, selGrupo, selPlanilla, selParte } = t.dataset;
+    if (selPeriodo === undefined && selGrupo === undefined && selPlanilla === undefined && selParte === undefined) return;
+    r.querySelectorAll<HTMLInputElement>("input[data-sel-planilla]").forEach((c) => {
+      if (c === t || (selPeriodo !== undefined && c.dataset.periodo === selPeriodo) || (selGrupo !== undefined && c.dataset.grupo === selGrupo)) poner(r, c, t.checked);
+    });
+    sincronizar();
   }
 
   function alPulsar(e: React.MouseEvent<HTMLDivElement>) {
@@ -205,7 +261,8 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
   }
 
   function quitar() {
-    raiz.current?.querySelectorAll<HTMLInputElement>("input[data-sel-planilla], input[data-sel-periodo]").forEach((c) => { c.checked = false; c.indeterminate = false; });
+    raiz.current?.querySelectorAll<HTMLInputElement>("input[data-sel-planilla], input[data-sel-parte], input[data-sel-periodo], input[data-sel-grupo]").forEach((c) => { c.checked = false; c.indeterminate = false; });
+    ultimas.current = new Set();
     setMarcadas(new Map());
   }
 
@@ -220,9 +277,12 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
   const lista = [...marcadas.values()];
   const ids = lista.map((m) => m.id);
   const neto = lista.reduce((s, m) => s + Math.round(m.neto * 100), 0) / 100;
-  const nombreMarcadas = plural(ids.length, "planilla marcada", "planillas marcadas");
-  const nombreLote = plural(ids.length, "planilla", "planillas");
-  const acciones = accionesDisponibles(lista, permisos);
+  const nombreMarcadas = contarSeleccion(ids, niveles, ["marcada", "marcadas"]);
+  const nombreLote = contarSeleccion(ids, niveles);
+  // Lo que cambia el estado es de la planilla entera: una sucursal suelta no entra.
+  const enteras = lista.filter((m) => !esParte(m));
+  const acciones = accionesDisponibles(enteras, permisos);
+  const deParte = accionesDisponibles(lista.filter(esParte), permisos).filter((x) => x.accion !== "recalcular");
   const pagables = lista.filter((m) => m.estado === "APROBADA" || m.estado === "PAGADA").map((m) => m.id);
   return (
     <div ref={raiz} onChange={alCambiar} onClick={alPulsar}>
@@ -235,6 +295,11 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
             <p className="mr-auto text-sm">
               <span className="font-semibold text-gray-900">{nombreMarcadas}</span>
               <span className="block text-xs text-gray-500">Neto {formatCurrency(neto)}</span>
+              {deParte.length > 0 && (
+                <span className="block max-w-md text-xs text-gray-600" data-aviso-partes>
+                  Para {unirNombres(deParte.map((x) => ACCIONES_LOTE[x.accion].boton.toLowerCase()))}, marque la planilla completa.
+                </span>
+              )}
             </p>
             {acciones.length > 0 && (
               <span className="flex flex-wrap gap-2" data-acciones-lote>
@@ -258,13 +323,13 @@ export default function SeleccionPlanillas({ children, puedeImprimir, permisos, 
           </div>
         </div>
       )}
-      {lote?.tipo === "imprimir" && <DialogoImprimir lote={lote} orden={orden} dir={dir} horas={horas} onCerrar={() => setLote(null)} />}
+      {lote?.tipo === "imprimir" && <DialogoImprimir lote={lote} orden={orden} dir={dir} horas={horas} niveles={niveles} onCerrar={() => setLote(null)} />}
       {lote?.tipo === "comprobantes" && (
-        <ComprobantesLote ids={lote.ids} nombre={lote.nombre} puedeEnviar={permisos.includes("planillas.boletas")}
+        <ComprobantesLote ids={lote.ids} nombre={lote.nombre} niveles={niveles} puedeEnviar={permisos.includes("planillas.boletas")}
           onCerrar={(cambio) => { setLote(null); if (cambio) router.refresh(); }} />
       )}
-      {accion && <DialogoAccion accion={accion} marcadas={lista} onCerrar={alTerminar} />}
-      {banco && <DialogoBanco ids={banco} onCerrar={() => setBanco(null)} />}
+      {accion && <DialogoAccion accion={accion} marcadas={enteras} onCerrar={alTerminar} />}
+      {banco && <DialogoBanco ids={banco} niveles={niveles} onCerrar={() => setBanco(null)} />}
     </div>
   );
 }

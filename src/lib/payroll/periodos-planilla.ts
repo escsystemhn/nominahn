@@ -87,6 +87,24 @@ export function finesEquivalentes(desde: string, hasta: string): string[] {
   return [hasta, `${hasta.slice(0, 8)}${f.getUTCDate() === 31 ? "30" : "31"}`];
 }
 
+/** Si las dos fechas son el mismo período, se haya escrito hasta el 30 o hasta el 31. */
+export function mismoPeriodo(a: Pick<PeriodoPlanilla, "desde" | "hasta">, b: Pick<PeriodoPlanilla, "desde" | "hasta">): boolean {
+  return a.desde === b.desde && finesEquivalentes(b.desde, b.hasta).includes(a.hasta);
+}
+
+/**
+ * A qué período va una hoja del formato por grupo cuando el libro de una quincena se usa para
+ * OTRA: la hoja del tipo elegido, al período elegido; la mensual, al mes de la quincena
+ * elegida; y la quincenal, si se eligió un mes, a la misma quincena de ese mes.
+ */
+export function periodoParaHoja(hoja: PeriodoPlanilla, elegido: PeriodoPlanilla): PeriodoPlanilla {
+  if (hoja.tipo === elegido.tipo) return elegido;
+  if (hoja.tipo === "QUINCENAL" && elegido.tipo === "MENSUAL") {
+    return periodoQueContiene("QUINCENAL", `${elegido.desde.slice(0, 7)}-${Number(hoja.desde.slice(8, 10)) <= 15 ? "01" : "16"}`);
+  }
+  return periodoQueContiene(hoja.tipo, elegido.desde);
+}
+
 /** El período estándar siguiente (`paso` = 1) o anterior (`paso` = −1). */
 function vecino(p: PeriodoPlanilla, paso: 1 | -1): PeriodoPlanilla {
   const referencia = paso === 1 ? leer(p.hasta) : leer(p.desde);
