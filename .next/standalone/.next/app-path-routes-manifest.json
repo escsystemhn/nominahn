@@ -150,6 +150,7 @@
   "/api/evaluaciones/campanas/route": "/api/evaluaciones/campanas",
   "/api/evaluaciones/route": "/api/evaluaciones",
   "/api/evaluar/[token]/route": "/api/evaluar/[token]",
+  "/api/exportar/deducciones/anteriores/route": "/api/exportar/deducciones/anteriores",
   "/api/exportar/deducciones/formato-grupo/route": "/api/exportar/deducciones/formato-grupo",
   "/api/exportar/deducciones/formato/route": "/api/exportar/deducciones/formato",
   "/api/exportar/deducciones/route": "/api/exportar/deducciones",

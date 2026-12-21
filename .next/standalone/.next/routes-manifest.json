@@ -1121,6 +1121,12 @@
       "namedRegex": "^/api/exportar/deducciones(?:/)?$"
     },
     {
+      "page": "/api/exportar/deducciones/anteriores",
+      "regex": "^/api/exportar/deducciones/anteriores(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/exportar/deducciones/anteriores(?:/)?$"
+    },
+    {
       "page": "/api/exportar/deducciones/formato",
       "regex": "^/api/exportar/deducciones/formato(?:/)?$",
       "routeKeys": {},
