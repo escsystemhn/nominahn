@@ -67,3 +67,27 @@ export function nombreArchivoComisiones(unidad: string, fechaInicio: Date): stri
   const limpio = unidad.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "sucursal";
   return `comisiones_${limpio}_${mesDeFecha(fechaInicio)}.xlsx`;
 }
+
+/**
+ * Si un archivo de comisiones subido es de esta planilla y, si no, por qué. Vale el de la misma
+ * planilla o, si trae grupo, sucursal y mes (el formato de Deducciones → Exportar, 2026-12-24), el
+ * de su mismo grupo, sucursal y mes de pago aunque se haya descargado antes de crearla. Sin hoja de
+ * control (el archivo del ERP), no hay nada que comprobar.
+ */
+export function errorDeArchivoComisiones(
+  control: { planillaId: string | null; sucursalId: string | null; divisionId: string | null; mesPago: string | null; unidad: string | null } | null,
+  p: { id: string; sucursalId: string | null; divisionId: string | null; departamentoId: string | null; fechaInicio: Date },
+  unidad: string,
+): string | null {
+  if (!control) return null;
+  if (control.planillaId && control.planillaId === p.id) return null;
+  const mes = mesDeFecha(p.fechaInicio);
+  if (control.sucursalId && control.mesPago) {
+    const misma = control.sucursalId === p.sucursalId && (control.divisionId ?? null) === (p.divisionId ?? null) && !p.departamentoId;
+    if (misma && control.mesPago === mes) return null;
+    const delArchivo = `${control.unidad ? `${control.unidad}, ` : ""}pago de ${nombreMes(control.mesPago)}`;
+    return `Ese archivo es de las comisiones de ${delArchivo}, y esta planilla es de ${unidad}, pago de ${nombreMes(mes)}. Súbalo en la planilla de su sucursal y mes, o descargue el de esta planilla.`;
+  }
+  if (!control.planillaId) return null;
+  return "Esa plantilla es de otra planilla de comisiones (otra sucursal u otro mes). Descargue la de esta planilla.";
+}

@@ -74,6 +74,8 @@ const schemaEditar = z.object({
   // ¿Cotiza al IHSS / RAP en esta ficha? Cambiarlo es del administrador (abajo).
   aplicaIhss: z.boolean().optional(),
   aplicaRap: z.boolean().optional(),
+  // ¿Entra en la planilla de comisiones? Con el permiso normal de editar empleados.
+  aplicaComisiones: z.boolean().optional(),
   // No es columna: sólo alimenta el motivo del historial de salario.
   motivo: z.string().trim().max(500).optional(),
 });
@@ -131,7 +133,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     where: { id },
     select: {
       id: true, salarioBase: true, estado: true, sucursalId: true, departamentoId: true, puestoId: true, ihssMontoFijo: true,
-      aplicaIhss: true, aplicaRap: true,
+      aplicaIhss: true, aplicaRap: true, aplicaComisiones: true,
       fechaIngreso: true, fechaSalida: true, tipoContrato: true,
       contratos: { where: { activo: true }, select: { id: true }, take: 1 },
     },
@@ -151,6 +153,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   // igual a lo guardado no es un cambio (el formulario manda los dos siempre).
   if (data.aplicaIhss === empleadoActual.aplicaIhss) delete data.aplicaIhss;
   if (data.aplicaRap === empleadoActual.aplicaRap) delete data.aplicaRap;
+  if (data.aplicaComisiones === empleadoActual.aplicaComisiones) delete data.aplicaComisiones;
   if ((data.aplicaIhss !== undefined || data.aplicaRap !== undefined) && !puede(g.usuario, "configuracion.parametros")) {
     return NextResponse.json({ error: "Sólo el administrador puede apagar el IHSS o el RAP de una ficha." }, { status: 403 });
   }
@@ -306,6 +309,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       ihssMontoFijo: empleadoActual.ihssMontoFijo,
       ...(data.aplicaIhss !== undefined ? { aplicaIhss: empleadoActual.aplicaIhss } : {}),
       ...(data.aplicaRap !== undefined ? { aplicaRap: empleadoActual.aplicaRap } : {}),
+      ...(data.aplicaComisiones !== undefined ? { aplicaComisiones: empleadoActual.aplicaComisiones } : {}),
     },
     valorNuevo: { ...data, motivo: motivo ?? undefined },
     ip,

@@ -25,6 +25,7 @@ import { formatoIdentidad } from "@/lib/empleados/identidad";
 import { formatoRtn } from "@/lib/reportes/estructura-organizacional";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 
 export const metadata = { title: "Empleados" };
 
@@ -91,6 +92,7 @@ const CELDAS: Record<ClaveColumna, { valor: (e: Fila) => ReactNode; className?: 
   },
   frecuencia: { valor: (e) => etiquetaEstado(e.tipoPlanilla), className: "whitespace-nowrap" },
   contrato: { valor: (e) => etiquetaEstado(e.tipoContrato), className: "whitespace-nowrap" },
+  comisiones: { valor: (e) => (e.aplicaComisiones ? "Sí" : nada), className: "whitespace-nowrap" },
   ingreso: { valor: (e) => formatDate(e.fechaIngreso), className: "tnum whitespace-nowrap text-gray-500" },
   antiguedad: { valor: (e) => antiguedad(e.fechaIngreso, e.fechaSalida), className: "whitespace-nowrap" },
   salida: { valor: (e) => (e.fechaSalida ? formatDate(e.fechaSalida) : nada), className: "tnum whitespace-nowrap" },
@@ -141,7 +143,7 @@ export default async function EmpleadosPage({
   const aFicha = (id: string) => `/empleados/${id}${lista ? `?lista=${encodeURIComponent(lista)}` : ""}`;
   const sinSucursales = usuario.alcance === "SUCURSAL" && !usuario.sucursalesIds?.length;
 
-  const [total, empleados, sucursales, conJerarquia, conDivisiones, galleta] = await Promise.all([
+  const [total, empleados, sucursales, conJerarquia, conDivisiones, conComisiones, galleta] = await Promise.all([
     prisma.empleado.count({ where }),
     prisma.empleado.findMany({
       where,
@@ -153,6 +155,7 @@ export default async function EmpleadosPage({
     prisma.sucursal.findMany({ where: filtroSucursales(usuario), select: { id: true, nombre: true }, orderBy: { nombre: "asc" } }),
     jerarquiaNominaHabilitada(prisma),
     divisionesHabilitadas(prisma),
+    comisionesHabilitadas(prisma),
     cookies(),
   ]);
   const niveles = etiquetasNiveles(conJerarquia);
@@ -167,7 +170,7 @@ export default async function EmpleadosPage({
   const estado = sp.estado;
 
   // Las columnas que esta persona eligió (cookie), recortadas a lo que puede ver.
-  const opcionesColumnas = { vePII, conDivisiones };
+  const opcionesColumnas = { vePII, conDivisiones, conComisiones };
   const visibles = leerColumnas(galleta.get(COOKIE_COLUMNAS)?.value, opcionesColumnas);
   const defs = COLUMNAS.filter((c) => visibles.includes(c.clave));
   const antesDelNombre = defs.filter((c) => c.clave === "codigo");

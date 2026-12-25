@@ -7,7 +7,9 @@
  * del trabajador sobre la comisión) tal como viene, comprueba que cuadre y arma una línea por
  * empleado. El IHSS va en la quincenal.
  *
- * Una fila por empleado, con su CÓDIGO (el mismo de las planillas quincenales). Los
+ * Una fila por empleado, con su CÓDIGO (el mismo de las planillas quincenales). Si la hoja no
+ * trae código, sólo el nombre (la de E.GEO, 2026-12-24), cada fila se busca por el nombre entre
+ * los de la unidad de la planilla, y sólo vale si coincide con UNA persona: no se adivina. Los
  * encabezados se reconocen igual que en la planilla de deducciones de la empresa
  * (`mapearMontos`): en dos filas, con abreviaturas («Ptamo.», «Coop.», «Ret.Fuente») o con
  * el nombre que alguien ya asignó antes. Las columnas «Total deducciones» y «Total a pagar»
@@ -22,7 +24,7 @@ import { formatCurrency } from "@/lib/utils";
 import { parsearCsv, type ColumnaEsperada } from "./csv";
 import { columnasDelFormato, type FormatoGuardado } from "./formato-captura";
 import * as v from "./valores";
-import { errorDeNombre, type PartesNombre } from "./nombre-coincide";
+import { errorDeNombre, nombreCoincide, type PartesNombre } from "./nombre-coincide";
 import type { ColumnaLeida, Incidencia } from "./tipos";
 import {
   ALIAS_CODIGO,
@@ -109,6 +111,11 @@ export interface EmpleadoComision {
   partes?: PartesNombre;
   /** Es de la sucursal (o grupo) de esta planilla. */
   enUnidad: boolean;
+  /**
+   * Marcado «Gana comisiones» en su ficha (pedido de Edbin, 2026-12-24: «son empleados de
+   * ventas, pero no todos»). Sin la marca no entra en la planilla de comisiones.
+   */
+  ganaComisiones: boolean;
   /** ACTIVO: cobra hoy. RECIENTE: salió desde el inicio del mes de ventas; se le pagan sus comisiones. BAJA: salió antes. */
   situacion: "ACTIVO" | "RECIENTE" | "BAJA";
   /** Fecha de salida, para el aviso. */
@@ -169,10 +176,38 @@ export interface ResultadoComisiones {
   filasTotales: number;
   /** Filas sin ningún monto (la plantilla trae a toda la sucursal). */
   sinMontos: number;
+  /**
+   * Los de la unidad que vienen con montos pero no están marcados «Gana comisiones»: cada uno
+   * es un error, y el panel ofrece marcarlos y revisar otra vez.
+   */
+  sinMarca: Array<{ empleadoId: string; codigo: string; nombre: string }>;
   totales: { comisiones: string; deducciones: string; neto: string };
 }
 
 const lempiras = (m: Money) => formatCurrency(m.toFixed(2));
+
+/**
+ * Sin columna «Código»: la persona de la fila, por su nombre. Se busca entre los de la unidad
+ * (los que siguen cobrando antes que los que ya salieron) y sólo vale si coincide con UNO: con
+ * dos o más es error, aunque uno solo esté marcado «Gana comisiones», porque pagarle la comisión
+ * a otro no se nota hasta que reclama. Fuera de la unidad se busca sólo para decir que es de otra
+ * sucursal. Devuelve el empleado o el mensaje de error.
+ */
+function buscarPorNombre(nombre: string, ctx: ContextoComisiones): EmpleadoComision | string {
+  const todos = [...ctx.empleados.values()];
+  const coincide = (e: EmpleadoComision) => nombreCoincide(nombre, e.partes ?? e.nombre);
+  const deLaUnidad = todos.filter((e) => e.enUnidad && coincide(e));
+  const vigentes = deLaUnidad.filter((e) => e.situacion !== "BAJA");
+  const candidatos = vigentes.length > 0 ? vigentes : deLaUnidad;
+  if (candidatos.length === 1) return candidatos[0];
+  if (candidatos.length > 1) {
+    const lista = candidatos.slice(0, 3).map((e) => `${e.codigo} ${e.nombre}`).join(", ");
+    return `«${nombre}» puede ser ${lista}${candidatos.length > 3 ? "…" : ""}. Escriba el nombre completo como en su ficha o agregue la columna «Código».`;
+  }
+  const deOtra = todos.filter((e) => !e.enUnidad && e.situacion !== "BAJA" && coincide(e));
+  if (deOtra.length === 1) return deOtra[0];
+  return `«${nombre}» no coincide con nadie de ${ctx.unidad}. Escríbalo como en su ficha o agregue la columna «Código».`;
+}
 /** El guion de la planilla contable («-», «–») es un cero. */
 const celdaMonto = (valor: string | undefined) => (valor !== undefined && /^\s*[-–—]+\s*$/.test(valor) ? "0" : valor);
 const esFilaDeTotal = (celdas: readonly string[]) => celdas.some((c) => /total/i.test(c));
@@ -180,7 +215,7 @@ const esFilaDeTotal = (celdas: readonly string[]) => celdas.some((c) => /total/i
 /** Lee el archivo de una planilla de comisiones y arma sus líneas. No escribe nada. */
 export function validarComisiones(texto: string, ctx: ContextoComisiones): ResultadoComisiones {
   const r: ResultadoComisiones = {
-    lineas: [], incidencias: [], columnasLeidas: [], columnasDesconocidas: [], filasTotales: 0, sinMontos: 0,
+    lineas: [], incidencias: [], columnasLeidas: [], columnasDesconocidas: [], filasTotales: 0, sinMontos: 0, sinMarca: [],
     totales: { comisiones: "0.00", deducciones: "0.00", neto: "0.00" },
   };
   const csv = parsearCsv(texto);
@@ -191,7 +226,7 @@ export function validarComisiones(texto: string, ctx: ContextoComisiones): Resul
 
   const tiposPorEtiqueta = ctx.tipos.map((t) => ({ clave: claveTipo(t.id), etiqueta: etiquetaTipo(t), alias: [t.codigo, t.nombre, ...(t.alias ?? [])] }));
   const esperadas = [...COLUMNAS_FIJAS_COMISION, ...tiposPorEtiqueta];
-  const hoja = ubicarCabecera(csv, ctx, esperadas);
+  const hoja = ubicarCabecera(csv, ctx, esperadas, [COLUMNA_CODIGO.clave, CLAVE_NOMBRE]);
   const L = hoja.lineaCabecera;
   // Un porcentaje («% Comisión», «Comisión %») es dato de la venta y sale antes de reconocer
   // columnas: al normalizar pierde el «%» y se llevaba la comisión por parecido. Los demás
@@ -223,15 +258,26 @@ export function validarComisiones(texto: string, ctx: ContextoComisiones): Resul
     });
   }
 
-  if (indices[COLUMNA_CODIGO.clave] === undefined) {
-    r.incidencias.push({ linea: L, severidad: "ERROR", mensaje: "Falta la columna «Código» del empleado. Descargue la plantilla de esta planilla para ver el formato." });
+  const iCodigo = indices[COLUMNA_CODIGO.clave];
+  const colNombre = indices[CLAVE_NOMBRE];
+  // Sin código, la llave es el nombre (Edbin, 2026-12-24: la hoja de E.GEO sólo trae el nombre).
+  const porNombre = iCodigo === undefined;
+  if (porNombre && colNombre === undefined) {
+    r.incidencias.push({ linea: L, severidad: "ERROR", mensaje: "Falta la columna «Código» del empleado, o la de su nombre. Descargue la plantilla de esta planilla para ver el formato." });
     return r;
   }
+  const colLlave = porNombre ? hoja.cabeceras[colNombre!] || "Empleado" : "Código";
   if (indices[CLAVE_COMISION] === undefined) {
     r.incidencias.push({ linea: L, severidad: "ERROR", mensaje: "Falta la columna «Comisión». Descargue la plantilla de esta planilla para ver el formato." });
     return r;
   }
   if (r.columnasDesconocidas.length > 0) return r;
+  if (porNombre) {
+    r.incidencias.push({
+      linea: L, columna: colLlave, severidad: "AVISO",
+      mensaje: `El archivo no trae la columna «Código»: cada fila se buscó por el nombre entre los de ${ctx.unidad}. Revise en la tabla que cada código sea el de la persona correcta.`,
+    });
+  }
 
   const columnasTipo = ctx.tipos.filter((t) => indices[claveTipo(t.id)] !== undefined);
   const vistas = new Map<string, number>();
@@ -241,35 +287,51 @@ export function validarComisiones(texto: string, ctx: ContextoComisiones): Resul
     const error = (mensaje: string, columna?: string) => r.incidencias.push({ linea, columna, severidad: "ERROR", mensaje });
     const aviso = (mensaje: string, columna?: string) => r.incidencias.push({ linea, columna, severidad: "AVISO", mensaje });
     const celda = (clave: string) => celdaMonto(celdas[indices[clave]]);
-    const codigo = (celdas[indices[COLUMNA_CODIGO.clave]] ?? "").trim();
+    const codigo = porNombre ? "" : (celdas[iCodigo] ?? "").trim();
+    const nombreFila = colNombre === undefined ? "" : (celdas[colNombre] ?? "").trim();
 
     const conDatos = !v.vacia(celda(CLAVE_COMISION)) || columnasTipo.some((t) => !v.vacia(celda(claveTipo(t.id))));
     if (!conDatos) {
-      if (codigo) r.sinMontos++;
+      // Por nombre no se cuentan: los títulos de sección («Empleados de SPS») también vienen sin montos.
+      // Ni las filas «Depto. 01» del formato de Deducciones → Exportar: no son de nadie.
+      if (codigo && !/^depto\b/i.test(codigo)) r.sinMontos++;
       continue;
     }
-    if (!codigo || /total/i.test(codigo)) {
-      const iNombre = indices[CLAVE_NOMBRE];
-      const sinNombre = iNombre === undefined || !(celdas[iNombre] ?? "").trim();
-      if (esFilaDeTotal(celdas) || sinNombre) { r.filasTotales++; continue; }
+    if (porNombre) {
+      // Los subtotales por sucursal («Sub-Total») y el total no son de nadie.
+      if (!nombreFila || esFilaDeTotal(celdas)) { r.filasTotales++; continue; }
+    } else if (!codigo || /total/i.test(codigo)) {
+      if (esFilaDeTotal(celdas) || !nombreFila) { r.filasTotales++; continue; }
       error("Falta el código del empleado.", "Código");
       continue;
     }
 
-    const emp = ctx.empleados.get(codigo.toLowerCase());
-    if (!emp) { error(`No existe un empleado con código «${codigo}».`, "Código"); continue; }
-    // El código es la llave; el nombre de la fila confirma que es la persona que se quiso poner.
-    const colNombre = indices[CLAVE_NOMBRE];
-    const otroNombre = colNombre === undefined ? null : errorDeNombre(celdas[colNombre], emp, ctx.empleados.values(), (e) => e.enUnidad);
-    if (otroNombre) { error(otroNombre, "Empleado"); continue; }
+    let emp: EmpleadoComision;
+    if (porNombre) {
+      const hallado = buscarPorNombre(nombreFila, ctx);
+      if (typeof hallado === "string") { error(hallado, colLlave); continue; }
+      emp = hallado;
+    } else {
+      const delCodigo = ctx.empleados.get(codigo.toLowerCase());
+      if (!delCodigo) { error(`No existe un empleado con código «${codigo}».`, "Código"); continue; }
+      emp = delCodigo;
+      // El código es la llave; el nombre de la fila confirma que es la persona que se quiso poner.
+      const otroNombre = colNombre === undefined ? null : errorDeNombre(celdas[colNombre], emp, ctx.empleados.values(), (e) => e.enUnidad);
+      if (otroNombre) { error(otroNombre, "Empleado"); continue; }
+    }
     const repetida = vistas.get(emp.id);
-    if (repetida !== undefined) { error(`${emp.codigo} ${emp.nombre} ya viene en la línea ${repetida}.`, "Código"); continue; }
+    if (repetida !== undefined) { error(`${emp.codigo} ${emp.nombre} ya viene en la línea ${repetida}.`, colLlave); continue; }
     vistas.set(emp.id, linea);
-    if (!emp.enUnidad) { error(`${emp.codigo} ${emp.nombre} no es de ${ctx.unidad}: sus comisiones van en la planilla de comisiones de su sucursal.`, "Código"); continue; }
-    if (emp.situacion === "BAJA") { error(`${emp.codigo} ${emp.nombre} dejó la empresa${emp.salida ? ` el ${emp.salida}` : ""}, antes del mes de ventas.`, "Código"); continue; }
+    if (!emp.enUnidad) { error(`${emp.codigo} ${emp.nombre} no es de ${ctx.unidad}: sus comisiones van en la planilla de comisiones de su sucursal.`, colLlave); continue; }
+    if (emp.situacion === "BAJA") { error(`${emp.codigo} ${emp.nombre} dejó la empresa${emp.salida ? ` el ${emp.salida}` : ""}, antes del mes de ventas.`, colLlave); continue; }
     const otra = ctx.enOtraPlanilla.get(emp.id);
-    if (otra) { error(`${emp.codigo} ${emp.nombre} ya está en la planilla de comisiones de ${otra} de este mes.`, "Código"); continue; }
-    if (emp.situacion === "RECIENTE") aviso(`${emp.codigo} ${emp.nombre} dejó la empresa${emp.salida ? ` el ${emp.salida}` : ""}: se le pagan sus comisiones del mes de ventas.`, "Código");
+    if (otra) { error(`${emp.codigo} ${emp.nombre} ya está en la planilla de comisiones de ${otra} de este mes.`, colLlave); continue; }
+    if (!emp.ganaComisiones) {
+      error(`${emp.codigo} ${emp.nombre} no está marcado «Gana comisiones» en su ficha. Márquelo (Empleados → Editar) si vende; si no, quite su fila.`, colLlave);
+      r.sinMarca.push({ empleadoId: emp.id, codigo: emp.codigo, nombre: emp.nombre });
+      continue;
+    }
+    if (emp.situacion === "RECIENTE") aviso(`${emp.codigo} ${emp.nombre} dejó la empresa${emp.salida ? ` el ${emp.salida}` : ""}: se le pagan sus comisiones del mes de ventas.`, colLlave);
 
     let filaValida = true;
     const leerMonto = (clave: string, columna: string, requerido: boolean): Money | null => {

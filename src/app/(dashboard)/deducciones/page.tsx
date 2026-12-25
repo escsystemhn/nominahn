@@ -11,6 +11,7 @@ import { TIPOS_PLANILLA, rangoPeriodo, type TipoPlanillaPeriodo } from "@/lib/pa
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
 import { jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { hoyHN } from "@/lib/utils";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 
 const dia = (d: Date) => d.toISOString().slice(0, 10);
 
@@ -46,7 +47,7 @@ function serializeTipo<T extends {
 export default async function DeduccionesPage() {
   const usuario = await requerirPermisoPagina("deducciones.ver");
 
-  const [tipos, deduccionesEmpleados, conJerarquia, porTipoPlanilla] = await Promise.all([
+  const [tipos, deduccionesEmpleados, conJerarquia, porTipoPlanilla, conComisiones] = await Promise.all([
     prisma.tipoDeduccionConfig.findMany({ orderBy: { nombre: "asc" } }),
     prisma.deduccionEmpleado.findMany({
       // Las vigentes: un monto de una quincena pasada ya no se descuenta y sólo estorbaría.
@@ -75,6 +76,7 @@ export default async function DeduccionesPage() {
       where: conAlcance({ estado: { in: [...ESTADOS_QUE_COBRAN] } }, usuario),
       _count: { _all: true },
     }),
+    comisionesHabilitadas(prisma),
   ]);
 
   // El tipo de planilla de la mayoría: con él arrancan exportar e importar por período.
@@ -105,6 +107,7 @@ export default async function DeduccionesPage() {
       puedeExportarTipos={puede(usuario, "deducciones.exportar") || puede(usuario, "deducciones.configurar")}
       etiquetaSucursal={etiquetasNiveles(conJerarquia).sucursal}
       tipoPlanilla={tipoPlanilla}
+      formatoComisiones={conComisiones}
       // Con clave: al refrescar tras importar, React lo veía como hijo de una lista sin «key» (2026-11-11).
       solicitudes={puede(usuario, "deducciones.asignar") ? <SolicitudesPrestamoPanel key="solicitudes" /> : null}
       // Negociación de prestaciones y adelantos de décimos: se pagan aparte y se rebajan de

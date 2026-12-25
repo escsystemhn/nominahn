@@ -92,7 +92,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const nonce = randomBytes(16).toString("base64");
   const html = comprobanteHtml(datos, {
     modo: "pantalla",
-    logo: logo ? { src: pngComoDataUri(logo.png), ancho: logo.ancho, alto: logo.alto, alt: `Logo de ${datos.sucursal ?? datos.empresa}` } : null,
+    logo: logo ? { src: pngComoDataUri(logo.png), ancho: logo.ancho, alto: logo.alto, alt: datos.empresa } : null,
     nonce,
     urlPdf: `/api/mis-boletas/${id}`,
   });

@@ -5,10 +5,13 @@ import PageHeader from "@/components/ui/PageHeader";
 import { puede, requerirPermisoPagina } from "@/lib/auth/guard";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 
 export default async function NuevoEmpleadoPage() {
   const usuario = await requerirPermisoPagina("empleados.crear");
-  const [conDivisiones, conJerarquia] = await Promise.all([divisionesHabilitadas(prisma), jerarquiaNominaHabilitada(prisma)]);
+  const [conDivisiones, conJerarquia, conComisiones] = await Promise.all([
+    divisionesHabilitadas(prisma), jerarquiaNominaHabilitada(prisma), comisionesHabilitadas(prisma),
+  ]);
 
   const [sucursales, divisiones, departamentos, puestos] = await Promise.all([
     prisma.sucursal.findMany({ where: { activa: true, ...filtroSucursales(usuario) }, select: { id: true, nombre: true }, orderBy: { nombre: "asc" } }),
@@ -29,6 +32,7 @@ export default async function NuevoEmpleadoPage() {
         departamentos={departamentos.map((d) => ({ ...d, divisionId: conDivisiones ? d.divisionId : null }))}
         puestos={puestos}
         puedeCambiarAportes={puede(usuario, "configuracion.parametros")}
+        conComisiones={conComisiones}
         niveles={etiquetasNiveles(conJerarquia)}
       />
       </div>

@@ -7,7 +7,7 @@ import { useForm, useWatch, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useAvisos } from "@/components/ui/Avisos";
-import { Field, PestanasFicha, ResumenErrores, erroresPorPestana, fieldClass, primerError, type PestanaFicha } from "./CamposFicha";
+import { CasillaComisiones, Field, PestanasFicha, ResumenErrores, erroresPorPestana, fieldClass, primerError, type PestanaFicha } from "./CamposFicha";
 import { montoComoTexto } from "@/lib/formato/monto-texto";
 import { etiquetasNiveles, type NivelesEstructura } from "@/lib/organizacion/estructura";
 import EditorFotoEmpleado from "./EditorFotoEmpleado";
@@ -49,6 +49,8 @@ const schema = z.object({
   // ¿Cotiza al IHSS / RAP en esta ficha? Por omisión sí; sólo el administrador los apaga.
   aplicaIhss: z.boolean().optional(),
   aplicaRap: z.boolean().optional(),
+  // Entra en la planilla de comisiones de su sucursal (módulo opcional). Por omisión no.
+  aplicaComisiones: z.boolean().optional(),
 });
 
 type FormData = z.infer<typeof schema>;
@@ -63,9 +65,13 @@ interface Props {
   puestos: Array<{ id: string; nombre: string; departamentoId: string }>;
   /** Apagar el IHSS o el RAP de la ficha: sólo con el permiso de los parámetros de ley. */
   puedeCambiarAportes: boolean;
+  /** Módulo de comisiones encendido: muestra la casilla «Gana comisiones». */
+  conComisiones?: boolean;
 }
 
-export default function NuevoEmpleadoForm({ sucursales, divisiones, departamentos, puestos, puedeCambiarAportes, niveles = etiquetasNiveles(false) }: Props) {
+export default function NuevoEmpleadoForm({
+  sucursales, divisiones, departamentos, puestos, puedeCambiarAportes, conComisiones = false, niveles = etiquetasNiveles(false),
+}: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<PestanaFicha>("personal");
@@ -89,7 +95,7 @@ export default function NuevoEmpleadoForm({ sucursales, divisiones, departamento
     getValues,
     reset,
     formState: { errors },
-  } = useForm<FormData>({ resolver: zodResolver(schema), defaultValues: { aplicaIhss: true, aplicaRap: true } });
+  } = useForm<FormData>({ resolver: zodResolver(schema), defaultValues: { aplicaIhss: true, aplicaRap: true, aplicaComisiones: false } });
   const porPestana = erroresPorPestana(errors);
 
   // El primer error puede estar en la otra pestaña, que no está dibujada: se abre y luego se enfoca.
@@ -138,7 +144,7 @@ export default function NuevoEmpleadoForm({ sucursales, divisiones, departamento
         // Lo de la organización se conserva (suele ser igual para el siguiente); lo personal y el salario, no.
         const v = getValues();
         reset({
-          aplicaIhss: true, aplicaRap: true,
+          aplicaIhss: true, aplicaRap: true, aplicaComisiones: v.aplicaComisiones,
           fechaIngreso: v.fechaIngreso, tipoContrato: v.tipoContrato, tipoPlanilla: v.tipoPlanilla, banco: v.banco,
           sucursalId: v.sucursalId, departamentoId: v.departamentoId, puestoId: v.puestoId,
         });
@@ -300,6 +306,7 @@ export default function NuevoEmpleadoForm({ sucursales, divisiones, departamento
                 {!puedeCambiarAportes && " Sólo el administrador puede cambiarlo."}
               </p>
             </fieldset>
+            {conComisiones && <CasillaComisiones registro={register("aplicaComisiones")} />}
             <Field label="Tipo de planilla *" error={errors.tipoPlanilla?.message}>
               <select {...register("tipoPlanilla")} className={fieldClass}>
                 <option value="MENSUAL">Mensual</option>

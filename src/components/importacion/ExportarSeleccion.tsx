@@ -15,8 +15,9 @@
  * período (`tipoPlanilla`, `desde` y `hasta` van en la lista y en el POST). Arranca en el
  * FORMATO POR SUCURSAL (`FormatoCaptura`): los empleados por departamento, como la planilla de
  * la empresa, para llenar a mano. Segunda opción, el FORMATO POR GRUPO (`FormatoGrupo`,
- * 2026-11-27): todo un grupo en un libro, una hoja quincenal y una mensual. Al final, la
- * lista de empleados marcados.
+ * 2026-11-27): todo un grupo en un libro, una hoja quincenal y una mensual. Con la planilla de
+ * comisiones encendida, el FORMATO DE COMISIONES (`FormatoComisiones`, 2026-12-24): los marcados
+ * «Gana comisiones» con la comisión y sus deducciones. Al final, la lista de empleados marcados.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -24,6 +25,7 @@ import { Campo, Modal } from "@/components/ui/ModalForm";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
 import FormatoCaptura from "@/components/payroll/FormatoCaptura";
 import FormatoGrupo from "@/components/payroll/FormatoGrupo";
+import FormatoComisiones from "@/components/payroll/FormatoComisiones";
 import MontosDelArchivo, { useMontosDelArchivo } from "@/components/payroll/MontosDelArchivo";
 import { claveNombre } from "@/lib/organizacion/puestos";
 import { frasePeriodo, errorDePeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
@@ -73,13 +75,15 @@ export function exportaConSeleccion(recurso: RecursoImportacion): boolean {
 
 const mayuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPlanilla, onCerrar }: {
+export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPlanilla, formatoComisiones = false, onCerrar }: {
   recurso: RecursoImportacion;
   /** Los de la pantalla: sólo se ofrece lo que se está viendo. */
   filtros?: Record<string, string | undefined>;
   incluyePII?: boolean;
   /** Tipo de planilla con que arranca el selector de período (deducciones). */
   tipoPlanilla?: TipoPlanillaPeriodo;
+  /** Deducciones con la planilla de comisiones encendida: ofrece también su formato. */
+  formatoComisiones?: boolean;
   onCerrar: () => void;
 }) {
   const c = CONFIG[recurso]!;
@@ -95,8 +99,8 @@ export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPl
   const errorPeriodo = c.conPeriodo ? errorDePeriodo(periodo) : null;
   // Deducciones: el formato por sucursal para llenar a mano, o la lista de empleados marcados.
   const conFormato = recurso === "deducciones";
-  const [variante, setVariante] = useState<"formato" | "grupo" | "lista">(conFormato ? "formato" : "lista");
-  const enFormato = conFormato && (variante === "formato" || variante === "grupo");
+  const [variante, setVariante] = useState<"formato" | "grupo" | "comisiones" | "lista">(conFormato ? "formato" : "lista");
+  const enFormato = conFormato && variante !== "lista";
   // La lista de empleados: también con lo de un período anterior.
   const montos = useMontosDelArchivo(c.conPeriodo && !enFormato && !errorPeriodo ? [periodo] : []);
 
@@ -199,6 +203,9 @@ export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPl
       {([
         ["formato", "Formato por sucursal", "Para llenar a mano: los empleados por departamento, como su planilla, con subtotales."],
         ["grupo", "Formato por grupo", "Todo un grupo en un Excel: una hoja quincenal y una mensual, con las sucursales una debajo de otra."],
+        ...(formatoComisiones
+          ? [["comisiones", "Formato de comisiones", "Para la planilla de comisiones: los marcados «Gana comisiones» por departamento, con la comisión, sus deducciones y los totales."] as const]
+          : []),
         ["lista", "Lista de empleados", "Los empleados que marque, uno por fila. También en CSV."],
       ] as const).map(([valor, etiqueta, detalle]) => (
         <label key={valor} className={`flex cursor-pointer gap-3 rounded-lg border p-3 ${variante === valor ? "border-blue-500 bg-blue-50" : "border-gray-200 hover:bg-gray-50"}`}>
@@ -213,6 +220,9 @@ export default function ExportarSeleccion({ recurso, filtros, incluyePII, tipoPl
   );
   if (enFormato && variante === "grupo") {
     return <FormatoGrupo fechaInicial={periodo.desde} encabezado={selectorVariante} onCerrar={onCerrar} />;
+  }
+  if (enFormato && variante === "comisiones" && formatoComisiones) {
+    return <FormatoComisiones fechaInicial={periodo.desde} encabezado={selectorVariante} onCerrar={onCerrar} />;
   }
   if (enFormato) {
     return <FormatoCaptura titulo="Exportar deducciones" periodo={periodo} onPeriodo={cambiarPeriodo} encabezado={selectorVariante} onCerrar={onCerrar} />;

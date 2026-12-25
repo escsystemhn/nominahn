@@ -45,6 +45,8 @@ const createSchema = z.object({
   // ¿Cotiza al IHSS / RAP en esta ficha? Por omisión sí; apagarlo es del administrador.
   aplicaIhss: z.boolean().optional(),
   aplicaRap: z.boolean().optional(),
+  // Entra en la planilla de comisiones de su sucursal. Por omisión no.
+  aplicaComisiones: z.boolean().optional(),
 });
 
 /**
@@ -220,6 +222,7 @@ export async function POST(req: NextRequest) {
       ihssMontoFijo: data.ihssMontoFijo ?? null,
       aplicaIhss: data.aplicaIhss ?? true,
       aplicaRap: data.aplicaRap ?? true,
+      aplicaComisiones: data.aplicaComisiones ?? false,
     },
   }).catch((e: unknown) => {
     // Dos altas simultáneas pueden pasar las comprobaciones de arriba.

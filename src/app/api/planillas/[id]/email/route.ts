@@ -141,7 +141,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         subject: tituloDelComprobante(datos),
         html: comprobanteHtml(datos, {
           modo: "correo",
-          logo: logo ? { src: `cid:${CID_LOGO}`, ancho: logo.ancho, alto: logo.alto, alt: `Logo de ${datos.sucursal ?? datos.empresa}` } : null,
+          logo: logo ? { src: `cid:${CID_LOGO}`, ancho: logo.ancho, alto: logo.alto, alt: datos.empresa } : null,
         }),
         attachments: logo ? [adjuntoDelLogo(logo.png)] : [],
       });

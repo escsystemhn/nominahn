@@ -178,10 +178,14 @@ function rotular(etiqueta: string, nombre: string): string {
 
 /**
  * Las líneas de ubicación bajo el nombre de la empresa, de lo general a lo particular.
- * Con la jerarquía de nómina: «Grupo PAGSA», «Sucursal San Pedro Sula». Sin ella:
- * «Sucursal …», «División …». La sucursal que se llama igual que la empresa se omite.
+ * Con la jerarquía de nómina, sólo la sucursal donde se paga: «Sucursal San Pedro Sula».
+ * El grupo es una agrupación interna de planilla («Confidencial») y no va (pedido de Edbin,
+ * 2026-12-25, como en las constancias desde el 12-05); se nombra sólo si la línea no tiene
+ * sucursal. Sin la jerarquía: «Sucursal …», «División …». La sucursal que se llama igual que
+ * la empresa se omite.
  */
 export function ubicacionDeMembrete(sucursal: string | null, division: string | null, jerarquia: boolean): string[] {
+  if (jerarquia && division) return [rotular("Sucursal", division)];
   const [primero, segundo] = jerarquia ? ["Grupo", "Sucursal"] : ["Sucursal", "División"];
   return [sucursal ? rotular(primero, sucursal) : null, division ? rotular(segundo, division) : null].filter((l): l is string => !!l);
 }
@@ -210,7 +214,7 @@ export interface EncabezadoLegal {
   sucursal: string | null;
   /** La división, si no se llama igual que quien paga. */
   division: string | null;
-  /** «Grupo PAGSA», «Sucursal San Pedro Sula» (ver `ubicacionDeMembrete`). */
+  /** «Sucursal San Pedro Sula» con la jerarquía; «Sucursal …», «División …» sin ella (ver `ubicacionDeMembrete`). */
   ubicacion: string[];
   direccion: string | null;
   telefono: string | null;

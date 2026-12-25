@@ -29,7 +29,7 @@ const ctx = (o: Partial<ContextoComisiones> = {}): ContextoComisiones => ({
   tipos: TIPOS,
   noImportables: new Map(),
   unidad: "Pagsa SPS",
-  empleados: new Map<string, EmpleadoComision>([["v001", { id: "id-V001", codigo: "V001", nombre: "Vendedor", enUnidad: true, situacion: "ACTIVO" }]]),
+  empleados: new Map<string, EmpleadoComision>([["v001", { id: "id-V001", codigo: "V001", nombre: "Vendedor", enUnidad: true, ganaComisiones: true, situacion: "ACTIVO" }]]),
   enOtraPlanilla: new Map(),
   conSaldo: new Set(),
   ...o,

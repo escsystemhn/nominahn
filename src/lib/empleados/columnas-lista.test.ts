@@ -30,6 +30,14 @@ describe("columnas de la lista de empleados", () => {
     expect(leerColumnas("", directorio)).toEqual(columnasPorOmision(directorio));
   });
 
+  it("«Gana comisiones» sólo existe con el módulo de comisiones encendido, y no sale por omisión", () => {
+    expect(columnasDisponibles(conTodo).map((c) => c.clave)).not.toContain("comisiones");
+    expect(columnasDisponibles({ ...directorio, conComisiones: true }).map((c) => c.clave)).toContain("comisiones");
+    expect(columnasPorOmision({ ...conTodo, conComisiones: true })).not.toContain("comisiones");
+    expect(leerColumnas("codigo,comisiones", directorio)).toEqual(["codigo"]);
+    expect(leerColumnas("codigo,comisiones", { ...directorio, conComisiones: true })).toEqual(["codigo", "comisiones"]);
+  });
+
   it("se pueden quitar todas: queda sólo «Empleado»", () => {
     expect(leerColumnas(NINGUNA_COLUMNA, conTodo)).toEqual([]);
   });

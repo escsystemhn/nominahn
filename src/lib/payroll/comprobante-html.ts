@@ -14,7 +14,7 @@
 
 import { PRODUCTO } from "@/lib/marca";
 import { ajustarACaja, LOGO_CAJA_ALTO, LOGO_CAJA_ANCHO } from "@/lib/organizacion/logo";
-import { avisoDeEstado, filasDelTrabajador, lineasDeMembrete, PIE_COMPROBANTE, seFirma, tituloDelComprobante, type DatosBoleta } from "./comprobante";
+import { avisoDeEstado, filasDelTrabajador, membreteDelComprobante, PIE_COMPROBANTE, seFirma, tituloDelComprobante, type DatosBoleta } from "./comprobante";
 
 /** Identificador del logo dentro de un correo: ver `adjuntoDelLogo`. */
 export const CID_LOGO = "logo-sucursal";
@@ -68,12 +68,13 @@ function membrete(d: DatosBoleta, logo: OpcionesComprobante["logo"]): string {
     : "";
   const pequena = (texto: string) => `<div style="font-size:12px;line-height:1.5;color:${TENUE}">${esc(texto)}</div>`;
   const pago = d.fechaPago ? pequena(`Fecha de pago ${d.fechaPago}`) : "";
+  const m = membreteDelComprobante(d, !!imagen);
 
   return `${tabla()}<tr>
   <td class="apila" valign="top" style="vertical-align:top;padding:0 24px 0 0">
     ${imagen}
-    <div style="font-size:15px;line-height:1.35;font-weight:600;color:${TINTA}">${esc(d.empresa)}</div>
-    ${lineasDeMembrete(d).map(pequena).join("\n    ")}
+    <div style="font-size:15px;line-height:1.35;font-weight:600;color:${TINTA}" data-membrete-titulo>${esc(m.titulo)}</div>
+    ${m.lineas.map(pequena).join("\n    ")}
   </td>
   <td class="apila datos-doc" valign="top" align="right" width="210" style="vertical-align:top;text-align:right">
     <h1 style="margin:0;font-size:15px;line-height:1.35;font-weight:600;color:${TINTA}">Comprobante de pago</h1>

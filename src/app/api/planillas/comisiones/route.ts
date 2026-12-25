@@ -1,6 +1,6 @@
 /**
- * Crear una planilla de comisiones: una sucursal y un mes de pago, en borrador y sin
- * líneas. Las líneas llegan después con la plantilla (`/api/planillas/[id]/comisiones`).
+ * Crear una planilla de comisiones: una sucursal (o un grupo entero) y un mes de pago, en
+ * borrador y sin líneas. Las líneas llegan después con la plantilla (`/api/planillas/[id]/comisiones`).
  * Sólo con el módulo encendido en Configuración (`PLANILLA_COMISIONES`).
  */
 
@@ -42,7 +42,9 @@ export async function POST(req: NextRequest) {
   if (errorMeses) return NextResponse.json({ error: errorMeses }, { status: 400 });
 
   // Una planilla de comisiones es de UNA sucursal: con divisiones, la división (la «Sucursal»
-  // de la jerarquía); sin ellas, la sucursal. No de toda la empresa.
+  // de la jerarquía); sin ellas, la sucursal. Con divisiones también puede ser de un grupo
+  // entero (Edbin, 2026-12-24: la hoja de E.GEO trae SPS, Tegucigalpa y Tocoa juntas). Nunca de
+  // toda la empresa.
   const conDivisiones = await divisionesHabilitadas(prisma);
   const verificado = await validarAlcanceOrg(
     prisma,
@@ -51,8 +53,8 @@ export async function POST(req: NextRequest) {
   );
   if (!verificado.ok) return NextResponse.json({ error: verificado.error }, { status: 400 });
   const alcance = verificado.alcance;
-  if (!alcance.sucursalId || (conDivisiones && !alcance.divisionId)) {
-    return NextResponse.json({ error: "Elija la sucursal de la planilla de comisiones." }, { status: 400 });
+  if (!alcance.sucursalId) {
+    return NextResponse.json({ error: "Elija el grupo o la sucursal de la planilla de comisiones." }, { status: 400 });
   }
   if (!alcanceCubreUnidad(g.usuario, alcance)) {
     return NextResponse.json({ error: "Esa unidad está fuera del alcance de su cuenta." }, { status: 403 });
@@ -73,6 +75,26 @@ export async function POST(req: NextRequest) {
         : `Ya existe una planilla de comisiones ${textoEstadoPlanilla(yaExiste.estado)} para esta sucursal y este mes. Anúlela antes de hacer otra.`,
       planillaId: yaExiste.id,
     }, { status: 409 });
+  }
+  // La del grupo entero y la de una de sus sucursales no conviven en el mismo mes: cubrirían a
+  // las mismas personas y nadie sabría en cuál subir el archivo.
+  if (conDivisiones) {
+    const encimada = await prisma.planilla.findFirst({
+      where: {
+        empresaId, clase: "COMISIONES", sucursalId: alcance.sucursalId, departamentoId: null,
+        divisionId: alcance.divisionId ? null : { not: null },
+        fechaInicio: desde, fechaFin: hasta, estado: { in: [...ESTADOS_OCUPAN_PERIODO] as EstadoPlanilla[] },
+      },
+      select: { id: true, division: { select: { nombre: true } }, sucursal: { select: { nombre: true } } },
+    });
+    if (encimada) {
+      return NextResponse.json({
+        error: alcance.divisionId
+          ? `Ya hay una planilla de comisiones de todo ${encimada.sucursal?.nombre ?? "el grupo"} para este mes: esta sucursal va en esa.`
+          : `Ya hay una planilla de comisiones de ${encimada.division?.nombre ?? "una de sus sucursales"} para este mes: anúlela para hacer la del grupo entero, o haga una por sucursal.`,
+        planillaId: encimada.id,
+      }, { status: 409 });
+    }
   }
 
   // La plantilla trae la columna del aporte RAP del trabajador: su tipo tiene que existir.

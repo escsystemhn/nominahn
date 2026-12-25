@@ -1,24 +1,28 @@
 /**
  * La plantilla de una planilla de comisiones.
  *
- *   GET  → la plantilla en Excel: el personal de la sucursal con lo que ya tenga importado.
+ *   GET  → la plantilla en Excel: los de la sucursal marcados «Gana comisiones», con lo que ya
+ *          tengan importado.
  *   POST → revisa el archivo lleno (multipart, campo `archivo`) y deja un lote para
  *          confirmar en `./confirmar`. No escribe nada en la planilla.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requerirPermiso } from "@/lib/auth/guard";
+import { puede, requerirPermiso } from "@/lib/auth/guard";
 import { audit, getClientInfo } from "@/lib/audit";
 import { accesoAPlanilla, rechazoDeAcceso } from "@/lib/payroll/alcance-planilla";
-import { ACEPTA_PLANTILLA, cabecerasXlsx, leerArchivoDeMontos } from "@/lib/importacion/xlsx";
+import { ACEPTA_PLANTILLA, cabecerasXlsx, leerArchivoDeMontos, leerControlComisiones } from "@/lib/importacion/xlsx";
 import { crearLote, leerArchivo } from "@/lib/importacion/lote";
 import { validarComisiones } from "@/lib/importacion/comisiones";
-import { cargarContextoComisiones, planillaDeLaPlantilla, plantillaComisiones } from "@/lib/payroll/planilla-comisiones-bd";
+import { cargarContextoComisiones, plantillaComisiones } from "@/lib/payroll/planilla-comisiones-bd";
+import { errorDeArchivoComisiones } from "@/lib/payroll/planilla-comisiones";
+import { describirAlcance } from "@/lib/organizacion/estructura";
 
 const PLANILLA = {
   id: true, empresaId: true, sucursalId: true, divisionId: true, departamentoId: true, fechaInicio: true, fechaFin: true,
   mesVentas: true, clase: true, estado: true,
+  sucursal: { select: { nombre: true } }, division: { select: { nombre: true } }, departamento: { select: { nombre: true } },
 } as const;
 
 async function cargar(id: string) {
@@ -77,10 +81,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "Ese es el formato de deducciones por grupo. Use la plantilla de esta planilla de comisiones." }, { status: 400 });
   }
   if (/\.xlsx$/i.test(archivo.nombre)) {
-    const deOtra = await planillaDeLaPlantilla(archivo.bytes);
-    if (deOtra && deOtra !== id) {
-      return NextResponse.json({ error: "Esa plantilla es de otra planilla de comisiones (otra sucursal u otro mes). Descargue la de esta planilla." }, { status: 400 });
-    }
+    // La plantilla de esta planilla, o el formato de Deducciones → Exportar de su grupo, sucursal y mes.
+    // La unidad como la nombra la planilla: la más concreta («Pagsa SPS») o el grupo.
+    const unidad = planilla.departamento?.nombre ?? planilla.division?.nombre ?? describirAlcance(planilla);
+    const deOtra = errorDeArchivoComisiones(await leerControlComisiones(archivo.bytes), planilla, unidad);
+    if (deOtra) return NextResponse.json({ error: deOtra }, { status: 400 });
   }
 
   const ctx = await cargarContextoComisiones(prisma, planilla);
@@ -110,6 +115,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     tipos: ctx.tipos.map((t) => ({ codigo: t.codigo, nombre: t.etiqueta ?? `${t.nombre} (${t.codigo})` })),
     filasTotales: r.filasTotales,
     sinMontos: r.sinMontos,
+    // Los que vienen con montos sin la marca «Gana comisiones»: con `empleados.editar` se marcan desde el panel.
+    sinMarca: r.sinMarca,
+    puedeMarcar: puede(g.usuario, "empleados.editar"),
     totales: r.totales,
     errores,
   });

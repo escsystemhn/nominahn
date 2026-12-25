@@ -40,6 +40,7 @@ import { isrEsManual } from "@/lib/payroll/isr-personalizado-bd";
 import { rapEsManual } from "@/lib/payroll/rap-manual-bd";
 import { describirComisiones } from "@/lib/payroll/planilla-comisiones";
 import ImportarComisiones from "@/components/payroll/ImportarComisiones";
+import { contarQuienesGananComisiones } from "@/lib/payroll/planilla-comisiones-bd";
 import { horasPorRecargoDeLineas } from "@/lib/payroll/horas-extra-comprobante-bd";
 import { claveDeLinea } from "@/lib/payroll/deducciones-de-linea-bd";
 import { RECARGOS } from "@/lib/payroll/horas-extra-periodo";
@@ -513,7 +514,13 @@ export default async function DetallePlanillaPage({
       <FranjaCifras cifras={deComisiones ? resumen.filter((c) => c.label !== "Aportes patronales") : resumen} etiqueta="Totales de la planilla" />
 
       {deComisiones && planilla.estado === "BORRADOR" && !parcial && puede(usuario, "planillas.calcular") && (
-        <ImportarComisiones planillaId={planilla.id} conLineas={totalLineas > 0} puedeAsignar={puede(usuario, "deducciones.configurar")} />
+        <ImportarComisiones
+          planillaId={planilla.id}
+          conLineas={totalLineas > 0}
+          puedeAsignar={puede(usuario, "deducciones.configurar")}
+          marcados={await contarQuienesGananComisiones(prisma, planilla)}
+          unidad={describirAlcance(planilla)}
+        />
       )}
 
       {revision && <RevisionPlanilla revision={revision} anterior={anterior} accion={planilla.estado === "BORRADOR" ? "confirmar" : "aprobar"} />}

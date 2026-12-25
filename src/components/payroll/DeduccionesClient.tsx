@@ -64,6 +64,8 @@ interface Props {
   etiquetaSucursal: string;
   /** El tipo de planilla de la mayoría: con él arrancan los selectores de período. */
   tipoPlanilla: TipoPlanillaPeriodo;
+  /** La planilla de comisiones está encendida: Exportar ofrece también su formato. */
+  formatoComisiones?: boolean;
   /** Solicitudes de préstamo por atender: van bajo el título, no encima. */
   solicitudes?: React.ReactNode;
   /** Pestaña «Anticipos de prestaciones» (negociación y adelantos de décimos); sin ella no se muestra. */
@@ -92,6 +94,7 @@ export default function DeduccionesClient({
   puedeExportarTipos,
   etiquetaSucursal,
   tipoPlanilla,
+  formatoComisiones = false,
   solicitudes,
   anticipos,
 }: Props) {
@@ -172,6 +175,7 @@ export default function DeduccionesClient({
               recurso="deducciones"
               elegirFilas
               periodoPlanilla={tipoPlanilla}
+              formatoComisiones={formatoComisiones}
               puedeCrearTipos={puedeConfigurar}
               puedeExportar={puedeExportar}
               puedeImportar={puedeImportar}

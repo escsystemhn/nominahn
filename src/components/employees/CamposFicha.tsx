@@ -6,7 +6,7 @@
  * cuenta de los suyos, y al intentar guardar se abre la que tiene el primero.
  */
 
-import type { FieldErrors, FieldValues } from "react-hook-form";
+import type { FieldErrors, FieldValues, UseFormRegisterReturn } from "react-hook-form";
 
 export const fieldClass =
   "w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500";
@@ -33,6 +33,26 @@ export function Field({
       {hint && !error && <p className="text-xs text-gray-500 mt-1">{hint}</p>}
       {error && <p className={errorClass}>{error}</p>}
     </div>
+  );
+}
+
+/**
+ * «Gana comisiones»: quién entra en la planilla de comisiones de su sucursal (pedido de Edbin,
+ * 2026-12-24: «son empleados de ventas, pero no todos»). Sólo se dibuja con el módulo encendido.
+ */
+export function CasillaComisiones({ registro }: { registro: UseFormRegisterReturn }) {
+  return (
+    <fieldset className="sm:col-span-2 rounded-lg border border-gray-200 p-3" data-comisiones-ficha>
+      <legend className="px-1 text-sm font-medium text-gray-700">Planilla de comisiones</legend>
+      <label className="flex items-center gap-2 text-sm text-gray-800">
+        <input type="checkbox" className="h-4 w-4" {...registro} />
+        Gana comisiones
+      </label>
+      <p className="mt-1 text-xs text-gray-500">
+        Márquelo a quien vende: sólo los marcados salen en la plantilla de comisiones de su sucursal y se pueden importar.
+        Sus deducciones son las mismas de la quincenal o la mensual; el IHSS se sigue calculando en la planilla ordinaria.
+      </p>
+    </fieldset>
   );
 }
 

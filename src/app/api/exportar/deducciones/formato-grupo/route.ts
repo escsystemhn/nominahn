@@ -35,9 +35,10 @@ import {
   leerFormatoGuardado,
   nombreArchivoGrupo,
   periodoDeHojaGrupo,
-  porCodigoYNombre,
+  unidadesDe,
   type HojaGrupo,
   type SeccionFormato,
+  type SucursalConDeptos,
 } from "@/lib/importacion/formato-captura";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { horasEnCelda } from "@/lib/payroll/horas-extra-periodo";
@@ -64,31 +65,6 @@ const schema = z.object({
   diasTrabajados: z.boolean().default(true),
   recordar: z.boolean().default(false),
 });
-
-interface SucursalConDeptos {
-  id: string;
-  nombre: string;
-  divisiones: Array<{ id: string; nombre: string }>;
-  departamentos: Array<{ id: string; nombre: string; codigo: string | null; divisionId: string | null }>;
-}
-
-/** Las secciones de la hoja en orden: cada sucursal (o división) con sus departamentos por código. */
-function unidadesDe(sucursales: readonly SucursalConDeptos[], conDivisiones: boolean, sinDivision: string) {
-  const unidades: Array<{ nombre: string; departamentos: SucursalConDeptos["departamentos"] }> = [];
-  for (const s of sucursales) {
-    const deptos = [...s.departamentos].sort(porCodigoYNombre);
-    if (!conDivisiones) {
-      unidades.push({ nombre: s.nombre, departamentos: deptos });
-      continue;
-    }
-    for (const v of [...s.divisiones].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))) {
-      unidades.push({ nombre: v.nombre, departamentos: deptos.filter((d) => d.divisionId === v.id) });
-    }
-    const sueltos = deptos.filter((d) => !d.divisionId);
-    if (sueltos.length) unidades.push({ nombre: `${s.nombre}, ${sinDivision.toLowerCase()}`, departamentos: sueltos });
-  }
-  return unidades;
-}
 
 export async function GET() {
   const g = await requerirPermiso("deducciones.exportar");

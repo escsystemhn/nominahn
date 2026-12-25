@@ -759,10 +759,16 @@ function unirDosFilas(arriba: readonly string[], abajo: readonly string[], recon
  * Dónde están los encabezados. La planilla hecha a mano trae arriba el nombre de la
  * empresa y el período, y a veces cada encabezado partido en dos filas («Código» /
  * «Empl.»). Se prueban las primeras filas, solas o junto con la siguiente, y se queda
- * la que más columnas reconoce, siempre que traiga el código del empleado; a igualdad,
- * la primera y de una sola fila. Si ninguna lo trae, la primera fila, como siempre.
+ * la que más columnas reconoce, siempre que traiga el código del empleado (o alguna de las
+ * `llaves`); a igualdad, la primera y de una sola fila. Si ninguna lo trae, la primera fila,
+ * como siempre.
  */
-export function ubicarCabecera(csv: Pick<CsvParseado, "cabeceras" | "filas" | "lineaCabecera">, ctx: ContextoColumnas, esperadas: readonly ColumnaEsperada[]): HojaMontos {
+export function ubicarCabecera(
+  csv: Pick<CsvParseado, "cabeceras" | "filas" | "lineaCabecera">,
+  ctx: ContextoColumnas,
+  esperadas: readonly ColumnaEsperada[],
+  llaves: readonly string[] = [COLUMNA_CODIGO.clave],
+): HojaMontos {
   const registros = [{ linea: csv.lineaCabecera ?? 1, celdas: csv.cabeceras }, ...csv.filas];
   const reconoce = (c: string) => {
     const m = mapearMontos([c], ctx, esperadas);
@@ -775,7 +781,7 @@ export function ubicarCabecera(csv: Pick<CsvParseado, "cabeceras" | "filas" | "l
     if (r + 1 < registros.length) candidatas.push([unirDosFilas(registros[r].celdas, registros[r + 1].celdas, reconoce), true]);
     for (const [cabeceras, dosFilas] of candidatas) {
       const m = mapearMontos(cabeceras, ctx, esperadas);
-      if (m.indices[COLUMNA_CODIGO.clave] === undefined) continue;
+      if (!llaves.some((k) => m.indices[k] !== undefined)) continue;
       const puntos = Object.keys(m.indices).length + m.ignoradas.length;
       if (!mejor || puntos > mejor.puntos) {
         mejor = { puntos, hoja: { cabeceras, filas: registros.slice(r + (dosFilas ? 2 : 1)), lineaCabecera: registros[r].linea, dosFilas } };

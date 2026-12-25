@@ -303,15 +303,15 @@ describe("boleta — dónde estaba la persona al pagarle", () => {
     expect(construirBoleta(detalle(), conEmpleado).puesto).toBeNull();
   });
 
-  it("con la jerarquía de nómina: primero el grupo y luego la sucursal (la división)", () => {
+  it("con la jerarquía de nómina: sólo la sucursal de donde se paga; el grupo de planilla no sale (2026-12-25)", () => {
     const ubicacion = { sucursal: { id: "g", nombre: "Grupo PAGSA" }, division: { nombre: "San Pedro Sula" } };
-    expect(construirBoleta(detalle(), { ...conEmpleado, ubicacion, jerarquia: true }).ubicacion).toEqual(["Grupo PAGSA", "Sucursal San Pedro Sula"]);
-    // Sin la palabra en el nombre, se le antepone.
+    expect(construirBoleta(detalle(), { ...conEmpleado, ubicacion, jerarquia: true }).ubicacion).toEqual(["Sucursal San Pedro Sula"]);
+    // Un grupo interno («Confidencial») tampoco se asoma en el comprobante.
     expect(construirBoleta(detalle(), { ...conEmpleado, ubicacion: { ...ubicacion, sucursal: { id: "c", nombre: "Confidencial" } }, jerarquia: true }).ubicacion)
-      .toEqual(["Grupo Confidencial", "Sucursal San Pedro Sula"]);
+      .toEqual(["Sucursal San Pedro Sula"]);
     // Sin jerarquía: sucursal y división, como se llaman en el resto del sistema.
     expect(construirBoleta(detalle(), { ...conEmpleado, ubicacion }).ubicacion).toEqual(["Sucursal Grupo PAGSA", "División San Pedro Sula"]);
-    // Sin división, sólo el primero.
+    // Sin división (la persona está en el grupo mismo), el grupo es lo único que la ubica.
     expect(construirBoleta(detalle(), { ...conEmpleado, ubicacion: { sucursal: ubicacion.sucursal }, jerarquia: true }).ubicacion).toEqual(["Grupo PAGSA"]);
   });
 

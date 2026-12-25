@@ -26,24 +26,32 @@ interface Revision {
   tipos: Array<{ codigo: string; nombre: string }>;
   filasTotales: number;
   sinMontos: number;
+  /** Vienen con montos pero sin la marca «Gana comisiones» en su ficha. */
+  sinMarca?: Array<{ empleadoId: string; codigo: string; nombre: string }>;
+  /** `empleados.editar`: puede marcarlos desde aquí. */
+  puedeMarcar?: boolean;
   totales: { comisiones: string; deducciones: string; neto: string };
   errores: number;
 }
 
 const POR: Record<ColumnaLeida["por"], string> = { NOMBRE: "por su nombre", PARECIDO: "por parecido", RECORDADA: "recordada" };
 
-export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar = false }: {
+export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar = false, marcados, unidad }: {
   planillaId: string;
   conLineas: boolean;
   /** `deducciones.configurar`: puede decir a qué tipo va una columna que no se reconoce (queda recordada). */
   puedeAsignar?: boolean;
+  /** Cuántos de la unidad están marcados «Gana comisiones»: con cero, la plantilla sale vacía. */
+  marcados?: number;
+  /** El nombre de la unidad de la planilla, para el aviso. */
+  unidad?: string;
 }) {
   const router = useRouter();
   const { avisar } = useAvisos();
   const input = useRef<HTMLInputElement>(null);
   const [archivo, setArchivo] = useState<File | null>(null);
   const [revision, setRevision] = useState<Revision | null>(null);
-  const [ocupado, setOcupado] = useState<"revisar" | "aplicar" | "asignar" | null>(null);
+  const [ocupado, setOcupado] = useState<"revisar" | "aplicar" | "asignar" | "marcar" | null>(null);
   /** Columna desconocida → código del tipo elegido. */
   const [asignadas, setAsignadas] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +106,30 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
     await revisar();
   }
 
+  // Marca «Gana comisiones» a los que la revisión encontró sin la marca y vuelve a revisar el mismo archivo.
+  async function marcarYRevisar() {
+    const ids = revision?.sinMarca?.map((e) => e.empleadoId) ?? [];
+    if (ids.length === 0) return;
+    setOcupado("marcar");
+    setError(null);
+    try {
+      const r = await fetch(`/api/planillas/${planillaId}/comisiones/marcar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ empleadoIds: ids }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error ?? "No se pudieron marcar.");
+      avisar.exito(ids.length === 1 ? "Quedó marcado «Gana comisiones»." : `${ids.length} empleados quedaron marcados «Gana comisiones».`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudieron marcar.");
+      setOcupado(null);
+      return;
+    }
+    await revisar();
+    router.refresh();
+  }
+
   async function aplicar() {
     if (!revision?.loteId) return;
     setOcupado("aplicar");
@@ -131,13 +163,22 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
         <div className="max-w-2xl">
           <h2 id="importar-comisiones" className="text-base font-semibold text-gray-900">Llenar con la plantilla</h2>
           <p className="mt-1 text-sm text-gray-600">
-            La plantilla trae al personal de la sucursal con una columna para la comisión, el ISR y el RAP retenidos y cada deducción. Llénela
-            con lo que calculó el ERP de ventas (o pegue su planilla: se reconocen los encabezados de siempre) y súbala.
+            La plantilla trae a los de la sucursal marcados «Gana comisiones» en su ficha, con una columna para la comisión, el ISR y el RAP
+            retenidos y cada deducción. Llénela
+            con lo que calculó el ERP de ventas (o pegue su planilla: se reconocen los encabezados de siempre y, si no trae código, cada fila
+            se busca por el nombre) y súbala.
             {conLineas && " Aplicar reemplaza todas las líneas de esta planilla."}
           </p>
         </div>
         <a href={`/api/planillas/${planillaId}/comisiones`} className="btn btn-secondary" data-descargar-plantilla>Descargar plantilla</a>
       </div>
+
+      {marcados === 0 && !conLineas && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-sin-marcados>
+          Nadie de {unidad ?? "esta sucursal"} está marcado «Gana comisiones»: la plantilla saldrá sin empleados. Márquelos en su ficha
+          (Empleados → Editar → Datos laborales) o suba el archivo del ERP: si trae a alguien sin la marca, aquí mismo podrá marcarlo.
+        </div>
+      )}
 
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
 
@@ -187,6 +228,23 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
               <ul className="mt-1 max-h-48 list-disc space-y-0.5 overflow-y-auto pl-5">
                 {errores.map((i, k) => <li key={k}>{donde(i) && <span className="font-medium">{donde(i)}: </span>}{i.mensaje}</li>)}
               </ul>
+            </div>
+          )}
+
+          {(revision.sinMarca?.length ?? 0) > 0 && revision.puedeMarcar && (
+            <div className="space-y-2 rounded-lg border border-gray-200 p-3 text-sm" data-marcar-comisiones>
+              <p className="font-medium text-gray-900">
+                {revision.sinMarca!.length === 1 ? "Una persona no está marcada" : `${revision.sinMarca!.length} personas no están marcadas`} «Gana comisiones»
+              </p>
+              <ul className="list-disc pl-5 text-gray-700">
+                {revision.sinMarca!.map((e) => <li key={e.empleadoId}>{e.codigo} {e.nombre}</li>)}
+              </ul>
+              <p className="text-xs text-gray-500">
+                Si venden, márquelas: queda en su ficha para los próximos meses. Si alguna no debe cobrar comisiones, quite su fila del archivo.
+              </p>
+              <button type="button" onClick={marcarYRevisar} className="btn btn-secondary" disabled={ocupado !== null || !archivo}>
+                {ocupado === "marcar" ? "Marcando…" : "Marcar «Gana comisiones» y revisar otra vez"}
+              </button>
             </div>
           )}
 

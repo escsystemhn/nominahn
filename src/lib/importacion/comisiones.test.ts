@@ -19,7 +19,7 @@ const TIPOS: TipoColumna[] = [
 ];
 
 const emp = (codigo: string, o: Partial<EmpleadoComision> = {}): [string, EmpleadoComision] =>
-  [codigo.toLowerCase(), { id: `id-${codigo}`, codigo, nombre: `Vendedor ${codigo}`, enUnidad: true, situacion: "ACTIVO", ...o }];
+  [codigo.toLowerCase(), { id: `id-${codigo}`, codigo, nombre: `Vendedor ${codigo}`, enUnidad: true, ganaComisiones: true, situacion: "ACTIVO", ...o }];
 
 function ctx(o: Partial<ContextoComisiones> = {}): ContextoComisiones {
   return {
@@ -130,6 +130,27 @@ describe("quién puede venir en la planilla de comisiones", () => {
     expect(r.lineas.map((l) => l.codigo)).toEqual(["RECI"]);
   });
 
+  it("quien no está marcado «Gana comisiones» no entra: error con su nombre y queda en la lista para marcarlo", () => {
+    const r = validarComisiones(csv(
+      "V001,Vendedor V001,Ventas,1000,,,,,",
+      "V002,Vendedor V002,Bodega,500,,,,,",
+      "V003,Vendedor V003,Bodega,,,,,,",
+    ), ctx({ empleados: new Map([emp("V001"), emp("V002", { ganaComisiones: false }), emp("V003", { ganaComisiones: false })]) }));
+    expect(r.lineas.map((l) => l.codigo)).toEqual(["V001"]);
+    expect(errores(r)).toHaveLength(1);
+    expect(errores(r)[0]).toMatchObject({ linea: 3, columna: "Código" });
+    expect(errores(r)[0].mensaje).toContain("V002 Vendedor V002 no está marcado «Gana comisiones»");
+    // La fila sin montos no es error aunque no esté marcado: la plantilla vieja traía a toda la sucursal.
+    expect(r.sinMarca).toEqual([{ empleadoId: "id-V002", codigo: "V002", nombre: "Vendedor V002" }]);
+    expect(r.sinMontos).toBe(1);
+  });
+
+  it("de otra sucursal sin la marca: el error es el de la sucursal, y no se ofrece marcarlo", () => {
+    const r = validarComisiones(csv("OTRA,Vendedor OTRA,Ventas,1000,,,,,"), ctx({ empleados: new Map([emp("OTRA", { enUnidad: false, ganaComisiones: false })]) }));
+    expect(errores(r)[0].mensaje).toContain("no es de Pagsa SPS");
+    expect(r.sinMarca).toEqual([]);
+  });
+
   it("nadie cobra comisiones en dos sucursales el mismo mes", () => {
     const r = validarComisiones(csv("V001,Vendedor V001,Ventas,100,,,,,"), ctx({ enOtraPlanilla: new Map([["id-V001", "Pagsa TGU"]]) }));
     expect(errores(r)[0].mensaje).toMatch(/ya está en la planilla de comisiones de Pagsa TGU/);
@@ -143,8 +164,8 @@ describe("quién puede venir en la planilla de comisiones", () => {
 });
 
 describe("las columnas del archivo", () => {
-  it("sin código o sin comisión no se puede leer", () => {
-    expect(errores(validarComisiones("Empleado,Comisión\nx,100", ctx()))[0].mensaje).toMatch(/Falta la columna «Código»/);
+  it("sin código ni nombre, o sin comisión, no se puede leer", () => {
+    expect(errores(validarComisiones("Comisión\n100", ctx()))[0].mensaje).toMatch(/Falta la columna «Código» del empleado, o la de su nombre/);
     expect(errores(validarComisiones("Código,Empleado\nV001,x", ctx()))[0].mensaje).toMatch(/Falta la columna «Comisión»/);
   });
 

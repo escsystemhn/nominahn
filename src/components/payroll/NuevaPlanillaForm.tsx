@@ -177,7 +177,9 @@ export default function NuevaPlanillaForm({
         <legend className="text-sm font-medium text-gray-700">{deComisiones ? "Sucursal de la planilla" : "Alcance"}</legend>
         <p className="text-xs text-gray-500">
           {deComisiones
-            ? "Una planilla de comisiones por sucursal y mes. Lleva a quien venga en la plantilla; nadie puede estar en dos de comisiones del mismo mes."
+            ? conDivisiones
+              ? `Una planilla de comisiones por ${niveles.division.toLowerCase()} y mes, o una para ${niveles.todasDivisiones.toLowerCase()} de un ${niveles.sucursal.toLowerCase()} si el ERP las trae en una sola hoja. Lleva a quien venga en la plantilla; nadie puede estar en dos de comisiones del mismo mes.`
+              : "Una planilla de comisiones por sucursal y mes. Lleva a quien venga en la plantilla; nadie puede estar en dos de comisiones del mismo mes."
             : "Vacío en un nivel = todo el nivel de arriba. Nadie puede quedar en dos planillas vigentes que cubran las mismas fechas."}
         </p>
         <div className={`grid gap-3 ${deComisiones ? "sm:grid-cols-2" : conDivisiones ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
@@ -202,10 +204,9 @@ export default function NuevaPlanillaForm({
                 value={form.divisionId}
                 disabled={!form.sucursalId || divisionesSucursal.length === 0}
                 onChange={(e) => setForm((f) => ({ ...f, divisionId: e.target.value, departamentoId: "" }))}
-                required={deComisiones}
                 className="input"
               >
-                <option value="">{form.sucursalId && divisionesSucursal.length === 0 ? niveles.sinDivisiones : deComisiones ? "Elija…" : niveles.todasDivisiones}</option>
+                <option value="">{form.sucursalId && divisionesSucursal.length === 0 ? niveles.sinDivisiones : niveles.todasDivisiones}</option>
                 {divisionesSucursal.map((v) => <option key={v.id} value={v.id}>{v.nombre}</option>)}
               </select>
             </div>
@@ -224,6 +225,13 @@ export default function NuevaPlanillaForm({
             </select>
           </div>}
         </div>
+        {deComisiones && conDivisiones && form.sucursalId && !form.divisionId && divisionesSucursal.length > 1 && (
+          <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900" data-aviso-comisiones-grupo>
+            Será una sola planilla de comisiones para las {divisionesSucursal.length} {niveles.divisiones.toLowerCase()} de{" "}
+            {sucursales.find((s) => s.id === form.sucursalId)?.nombre ?? niveles.sucursal.toLowerCase()}: se sube un solo archivo y cada línea
+            sigue siendo de la {niveles.division.toLowerCase()} de su empleado. Para una por {niveles.division.toLowerCase()}, elíjala arriba.
+          </p>
+        )}
         {!deComisiones && conDivisiones && !form.divisionId && !form.departamentoId && (form.sucursalId ? divisionesSucursal : divisiones.filter((v) => sucursalesEmpresa.some((s) => s.id === v.sucursalId))).length > 1 && (
           <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900" data-aviso-una-sola>
             Será una sola planilla para {form.sucursalId ? `las ${divisionesSucursal.length} ${niveles.divisiones.toLowerCase()} de ${sucursales.find((s) => s.id === form.sucursalId)?.nombre ?? niveles.sucursal.toLowerCase()}` : niveles.todasSucursales.toLowerCase()}: se

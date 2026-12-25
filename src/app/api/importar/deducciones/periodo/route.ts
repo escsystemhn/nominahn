@@ -95,6 +95,11 @@ export async function POST(req: NextRequest) {
   if (!archivo.ok) return NextResponse.json({ error: archivo.error }, { status: 400 });
   const lectura = await leerArchivoDeMontos(archivo.nombre, archivo.bytes);
   if (!lectura.ok) return NextResponse.json({ error: lectura.error }, { status: 400 });
+  if (lectura.deComisiones) {
+    return NextResponse.json({
+      error: "Ese es un archivo de la planilla de comisiones: no va en Montos del período. Súbalo en la planilla de comisiones de su sucursal y mes (Planillas → la planilla → «Llenar con la plantilla»).",
+    }, { status: 400 });
+  }
 
   // Un archivo de siempre: una parte, del período elegido. El libro por grupo: una por hoja, cada una del suyo
   // o, si es de otra quincena y se pide, del período elegido.

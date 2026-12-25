@@ -7,7 +7,7 @@ import { useForm, useWatch, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useAvisos } from "@/components/ui/Avisos";
-import { Field, PestanasFicha, ResumenErrores, erroresPorPestana, fieldClass, primerError, type PestanaFicha } from "./CamposFicha";
+import { CasillaComisiones, Field, PestanasFicha, ResumenErrores, erroresPorPestana, fieldClass, primerError, type PestanaFicha } from "./CamposFicha";
 import { montoComoTexto } from "@/lib/formato/monto-texto";
 import { etiquetasNiveles, type NivelesEstructura } from "@/lib/organizacion/estructura";
 import FlechasEmpleado, { type DestinoFlecha } from "./FlechasEmpleado";
@@ -58,6 +58,8 @@ const schema = z.object({
   // ¿Cotiza al IHSS / RAP en esta ficha? Sólo el administrador los cambia.
   aplicaIhss: z.boolean().optional(),
   aplicaRap: z.boolean().optional(),
+  // Entra en la planilla de comisiones de su sucursal (módulo opcional).
+  aplicaComisiones: z.boolean().optional(),
 });
 
 type FormData = z.infer<typeof schema>;
@@ -87,6 +89,8 @@ interface Props {
   tieneContratoVigente: boolean;
   /** Apagar el IHSS o el RAP de la ficha: sólo con el permiso de los parámetros de ley. */
   puedeCambiarAportes: boolean;
+  /** Módulo de comisiones encendido: muestra la casilla «Gana comisiones». */
+  conComisiones?: boolean;
   /** El expediente, con los filtros de la lista: a donde se vuelve al guardar o cancelar. */
   volverA: string;
   /** Flechas ‹ › al anterior y al siguiente de la lista; null si no hay lista que recorrer. */
@@ -136,6 +140,7 @@ export default function EditarEmpleadoForm({
   centrosCosto,
   tieneContratoVigente,
   puedeCambiarAportes,
+  conComisiones = false,
   volverA,
   niveles = etiquetasNiveles(false),
   navegacion,
@@ -469,6 +474,7 @@ export default function EditarEmpleadoForm({
                 {!puedeCambiarAportes && " Sólo el administrador puede cambiarlo."}
               </p>
             </fieldset>
+            {conComisiones && <CasillaComisiones registro={register("aplicaComisiones")} />}
             <Field label="Tipo de planilla *" error={errors.tipoPlanilla?.message}>
               <select {...register("tipoPlanilla")} className={fieldClass}>
                 <option value="MENSUAL">Mensual</option>

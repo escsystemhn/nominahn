@@ -16,6 +16,7 @@ import { leerLista, textoLista, vecinosEmpleado } from "@/lib/empleados/lista";
 import { divisionesHabilitadas, jerarquiaNominaHabilitada } from "@/lib/organizacion/estructura-bd";
 import { etiquetasNiveles } from "@/lib/organizacion/estructura";
 import { rebajarAusencias } from "@/lib/payroll/ausencias-rebajadas";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 
 
 const TIPO_PERMISO: Record<string, string> = {
@@ -57,7 +58,9 @@ export default async function FichaEmpleadoPage({
     return `/empleados/${otro}${q ? `?${q}` : ""}`;
   };
 
-  const [conDivisiones, conJerarquia] = await Promise.all([divisionesHabilitadas(prisma), jerarquiaNominaHabilitada(prisma)]);
+  const [conDivisiones, conJerarquia, conComisiones] = await Promise.all([
+    divisionesHabilitadas(prisma), jerarquiaNominaHabilitada(prisma), comisionesHabilitadas(prisma),
+  ]);
   const niveles = etiquetasNiveles(conJerarquia);
 
   const emp = await prisma.empleado.findUnique({
@@ -235,6 +238,8 @@ export default async function FichaEmpleadoPage({
                 ["Tipo de contrato", etiquetaEstado(emp.tipoContrato)],
                 ["Fecha de ingreso", formatDate(emp.fechaIngreso)],
                 ["Tipo de planilla", etiquetaEstado(emp.tipoPlanilla)],
+                // Con el módulo de comisiones: si entra en la planilla de comisiones de su sucursal.
+                ...(conComisiones ? [["Gana comisiones", emp.aplicaComisiones ? "Sí" : "No"]] : []),
                 ["Salario base", formatCurrency(Number(emp.salarioBase))],
                 ["Salario diario", formatCurrency(Number(emp.salarioDiario ?? 0))],
                 ["Salario por hora", formatCurrency(Number(emp.salarioHora ?? 0))],

@@ -14,9 +14,10 @@ import { CERO, money, sumar } from "./money";
 import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "./deducciones";
 import { ESTADOS_QUE_COBRAN } from "./elegibles";
 import { ESTADOS_OCUPAN_PERIODO } from "./estado-planilla";
-import { describirComisiones, nombreArchivoComisiones } from "./planilla-comisiones";
+import { describirComisiones, mesDeFecha, nombreArchivoComisiones } from "./planilla-comisiones";
 import { filtroEmpleadosOrg, describirAlcance } from "@/lib/organizacion/estructura";
 import { normalizarCabecera } from "@/lib/importacion/csv";
+import { HOJA_CONTROL_COMISIONES, escribirControlComisiones } from "@/lib/importacion/xlsx";
 import { esColumnaRap } from "@/lib/deducciones/tipos";
 import { asegurarTipoRapFijo } from "./rap-manual-bd";
 import {
@@ -40,7 +41,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 export type PlanillaComisiones = Pick<Planilla, "id" | "empresaId" | "sucursalId" | "divisionId" | "departamentoId" | "fechaInicio" | "fechaFin" | "mesVentas">;
 
 /** La hoja oculta de la plantilla: dice de qué planilla es, para no importar la de otra sucursal o mes. */
-export const HOJA_CONTROL_COMISIONES = "g360-comisiones";
+export { HOJA_CONTROL_COMISIONES };
 
 const MOTIVO_LEY =
   "En la planilla de comisiones no se descuentan IHSS, INFOP ni impuesto vecinal: van en la planilla ordinaria.";
@@ -90,13 +91,26 @@ async function noImportablesComisiones(db: Db): Promise<Map<string, string>> {
 }
 
 /** Empleado de la unidad de la planilla. */
-const esDeLaUnidad = (p: PlanillaComisiones, e: { sucursalId: string; departamentoId: string; departamento: { divisionId: string | null } }) =>
+export const esDeLaUnidad = (p: Pick<PlanillaComisiones, "sucursalId" | "divisionId" | "departamentoId">, e: { sucursalId: string; departamentoId: string; departamento: { divisionId: string | null } }) =>
   (!p.sucursalId || e.sucursalId === p.sucursalId)
   && (!p.divisionId || e.departamento.divisionId === p.divisionId)
   && (!p.departamentoId || e.departamentoId === p.departamentoId);
 
 /** Desde cuándo una salida ya no da derecho a cobrar comisiones aquí: el inicio del mes de ventas. */
 const inicioDeVentas = (p: PlanillaComisiones) => p.mesVentas ?? p.fechaInicio;
+
+/** Cuántos de la unidad, que cobran o salieron en el mes de ventas, están marcados «Gana comisiones». */
+export async function contarQuienesGananComisiones(db: Db, p: PlanillaComisiones): Promise<number> {
+  return db.empleado.count({
+    where: {
+      AND: [
+        filtroEmpleadosOrg({ sucursalId: p.sucursalId, divisionId: p.divisionId, departamentoId: p.departamentoId }),
+        { OR: [{ estado: { in: [...ESTADOS_QUE_COBRAN] } }, { fechaSalida: { gte: inicioDeVentas(p) } }] },
+        { aplicaComisiones: true },
+      ],
+    },
+  });
+}
 
 export async function cargarContextoComisiones(db: Db, p: PlanillaComisiones): Promise<ContextoComisiones> {
   // La columna «RAP» del ERP es el aporte del trabajador: su tipo tiene que existir.
@@ -108,7 +122,8 @@ export async function cargarContextoComisiones(db: Db, p: PlanillaComisiones): P
     db.empleado.findMany({
       select: {
         id: true, codigo: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
-        sucursalId: true, departamentoId: true, estado: true, fechaSalida: true, departamento: { select: { divisionId: true } },
+        sucursalId: true, departamentoId: true, estado: true, fechaSalida: true, aplicaComisiones: true,
+        departamento: { select: { divisionId: true } },
       },
     }),
     // Las de otras sucursales del mismo mes de pago: nadie cobra comisiones dos veces en el mes.
@@ -140,7 +155,8 @@ export async function cargarContextoComisiones(db: Db, p: PlanillaComisiones): P
       ? "ACTIVO"
       : e.fechaSalida && e.fechaSalida >= desde ? "RECIENTE" : cobran.has(e.estado) ? "ACTIVO" : "BAJA";
     mapa.set(e.codigo.trim().toLowerCase(), {
-      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), partes: partesDelNombre(e), enUnidad: esDeLaUnidad(p, e), situacion,
+      id: e.id, codigo: e.codigo, nombre: nombreCompleto(e), partes: partesDelNombre(e), enUnidad: esDeLaUnidad(p, e),
+      ganaComisiones: e.aplicaComisiones, situacion,
       salida: e.fechaSalida ? formatDate(e.fechaSalida) : null,
     });
   }
@@ -229,11 +245,13 @@ export async function plantillaComisiones(db: Db, p: PlanillaComisiones): Promis
         AND: [
           filtroEmpleadosOrg(alcance),
           { OR: [{ estado: { in: [...ESTADOS_QUE_COBRAN] } }, { fechaSalida: { gte: desde } }] },
+          // Sólo los que ganan comisiones, y quien ya tenga su línea aunque luego le quitaran la marca.
+          { OR: [{ aplicaComisiones: true }, { planillasDetalle: { some: { planillaId: p.id } } }] },
         ],
       },
       select: {
         id: true, codigo: true, primerNombre: true, segundoNombre: true, primerApellido: true, segundoApellido: true,
-        departamento: { select: { nombre: true } },
+        departamento: { select: { nombre: true, division: { select: { nombre: true } } } },
       },
     }),
     db.planillaDetalle.findMany({ where: { planillaId: p.id }, select: { empleadoId: true, comisiones: true, isr: true, rapEmpleado: true, deducciones: true } }),
@@ -242,7 +260,14 @@ export async function plantillaComisiones(db: Db, p: PlanillaComisiones): Promis
   const actualDe = new Map(actuales.map((a) => [a.empleadoId, a]));
   const codigosEnLineas = new Set(actuales.flatMap((a) => (Array.isArray(a.deducciones) ? (a.deducciones as Array<{ codigo?: string }>).map((d) => d.codigo ?? "") : [])));
   const tipos = columnasDeLaPlantilla(tiposTodos, formato, codigosEnLineas);
-  const ordenados = [...empleados].sort((a, b) => a.departamento.nombre.localeCompare(b.departamento.nombre, "es") || nombreCompleto(a).localeCompare(nombreCompleto(b), "es"));
+  // La de un grupo entero va por sucursal (como la hoja del ERP, con su sección por sucursal) y
+  // dice la sucursal junto al departamento.
+  const deGrupo = !p.divisionId && !p.departamentoId && empleados.some((e) => e.departamento.division);
+  const sucursalDe = (e: (typeof empleados)[number]) => e.departamento.division?.nombre ?? "";
+  const ordenados = [...empleados].sort((a, b) =>
+    (deGrupo ? sucursalDe(a).localeCompare(sucursalDe(b), "es") : 0)
+    || a.departamento.nombre.localeCompare(b.departamento.nombre, "es")
+    || nombreCompleto(a).localeCompare(nombreCompleto(b), "es"));
 
   const libro = new ExcelJS.Workbook();
   libro.creator = "Gestión360 Nómina";
@@ -281,7 +306,7 @@ export async function plantillaComisiones(db: Db, p: PlanillaComisiones): Promis
     const porCodigo = new Map((Array.isArray(a?.deducciones) ? (a!.deducciones as Array<{ codigo: string; monto: string }>) : []).map((d) => [d.codigo, Number(d.monto)]));
     fila.getCell(1).value = e.codigo;
     fila.getCell(2).value = nombreCompleto(e);
-    fila.getCell(3).value = e.departamento.nombre;
+    fila.getCell(3).value = deGrupo && sucursalDe(e) ? `${sucursalDe(e)} / ${e.departamento.nombre}` : e.departamento.nombre;
     if (a && !money(a.comisiones).isZero()) fila.getCell(colComision).value = Number(a.comisiones);
     tipos.forEach((t, j) => {
       const monto = t.codigo === CODIGO_ISR_FIJO
@@ -311,25 +336,14 @@ export async function plantillaComisiones(db: Db, p: PlanillaComisiones): Promis
   }
   hoja.getColumn(1).numFmt = "@";
 
-  const control = libro.addWorksheet(HOJA_CONTROL_COMISIONES, { state: "veryHidden" });
-  control.getCell(1, 1).value = "planilla";
-  control.getCell(2, 1).value = p.id;
+  escribirControlComisiones(libro, {
+    planillaId: p.id, sucursalId: p.sucursalId, divisionId: p.divisionId, unidad,
+    // La de un departamento sólo vale para su planilla: sin el mes, no se compara por sucursal.
+    mesPago: p.departamentoId ? null : mesDeFecha(p.fechaInicio),
+  });
 
   const bytes = new Uint8Array(await libro.xlsx.writeBuffer() as ArrayBuffer);
   return { bytes, nombre: nombreArchivoComisiones(unidad, p.fechaInicio) };
-}
-
-/** La planilla a la que pertenece una plantilla subida, si trae la hoja de control. */
-export async function planillaDeLaPlantilla(bytes: Uint8Array): Promise<string | null> {
-  const libro = new ExcelJS.Workbook();
-  try {
-    await libro.xlsx.load(bytes as unknown as Parameters<typeof libro.xlsx.load>[0]);
-  } catch {
-    return null;
-  }
-  const control = libro.getWorksheet(HOJA_CONTROL_COMISIONES);
-  const valor = control?.getCell(2, 1).value;
-  return typeof valor === "string" && valor.trim() ? valor.trim() : null;
 }
 
 /** Totales de unas líneas (para la vista previa y la auditoría). */

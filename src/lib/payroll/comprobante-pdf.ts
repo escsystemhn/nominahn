@@ -18,7 +18,7 @@ import type { Content, TDocumentDefinitions } from "pdfmake/interfaces";
 import { pdfmakeListo } from "@/lib/reportes/salida";
 import { PRODUCTO } from "@/lib/marca";
 import type { LogoDocumento } from "@/lib/organizacion/logo-bd";
-import { avisoDeEstado, cuadriculaDelTrabajador, lineasDeMembrete, PIE_COMPROBANTE, seFirma, tituloDelComprobante, type DatosBoleta } from "./comprobante";
+import { avisoDeEstado, cuadriculaDelTrabajador, membreteDelComprobante, PIE_COMPROBANTE, seFirma, tituloDelComprobante, type DatosBoleta } from "./comprobante";
 
 const TINTA = "#0D2B38";
 const TEXTO = "#1B2A31";
@@ -65,8 +65,9 @@ const filete = (ancho: number, grosor: number, color: string, margen: [number, n
 });
 
 function membrete(d: DatosBoleta, logo: LogoDocumento | null | undefined, copia: string): Content {
-  const lineas = lineasDeMembrete(d).map((l) => ({ text: l, fontSize: 7.5, color: TENUE, margin: [0, 1.5, 0, 0] }));
-  const textoEmpresa = { width: "*", stack: [{ text: d.empresa, fontSize: 10.5, bold: true, color: TINTA }, ...lineas] };
+  const m = membreteDelComprobante(d, !!logo);
+  const lineas = m.lineas.map((l) => ({ text: l, fontSize: 7.5, color: TENUE, margin: [0, 1.5, 0, 0] }));
+  const textoEmpresa = { width: "*", stack: [{ text: m.titulo, fontSize: 10.5, bold: true, color: TINTA }, ...lineas] };
   return cuadro({
     columns: [
       // El logo a la izquierda y no encima: en media hoja no sobra altura.
@@ -179,7 +180,7 @@ export function altoEstimadoCopia(d: DatosBoleta, conLogo: boolean): number {
   const filas = Math.max(d.ingresos.length, d.deducciones.length, 1);
   const { relleno, fuente } = densidad(filas);
   // Una línea de contacto larga se parte en dos.
-  const lineasMembrete = lineasDeMembrete(d).reduce((n, l) => n + (l.length > 95 ? 2 : 1), 0);
+  const lineasMembrete = membreteDelComprobante(d, conLogo).lineas.reduce((n, l) => n + (l.length > 95 ? 2 : 1), 0);
   const izquierda = lh(10.5) + lineasMembrete * (lh(7.5) + 1.5);
   const derecha = lh(6.5) + 2 + lh(10.5) + 3 * (lh(7.5) + 1.5);
   const membrete = Math.max(izquierda, derecha, conLogo ? LOGO_MAX[1] : 0);

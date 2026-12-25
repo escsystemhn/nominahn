@@ -9,6 +9,7 @@ import EditarEmpleadoForm, { type EmpleadoEditable } from "@/components/employee
 import { puede, requerirPermisoPagina } from "@/lib/auth/guard";
 import { leerLista, textoLista, vecinosEmpleado } from "@/lib/empleados/lista";
 import { nombreCompleto } from "@/lib/utils";
+import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
 
 /**
  * Las columnas de fecha se guardan como medianoche UTC (ver `fechaCalendario`
@@ -40,6 +41,8 @@ export default async function EditarEmpleadoPage({
   const vecinos = await vecinosEmpleado(prisma, usuario, id, filtros, puede(usuario, "empleados.pii"));
 
   const conDivisiones = await divisionesHabilitadas(prisma);
+  // La casilla «Gana comisiones» sólo aparece con el módulo de comisiones encendido.
+  const conComisiones = await comisionesHabilitadas(prisma);
   const [emp, sucursales, divisiones, departamentos, puestos, centrosCosto, contratosVigentes] = await Promise.all([
     prisma.empleado.findUnique({ where: { id }, include: { foto: { select: { updatedAt: true } } } }),
     prisma.sucursal.findMany({ where: { activa: true, ...filtroSucursales(usuario) }, orderBy: { nombre: "asc" } }),
@@ -111,6 +114,7 @@ export default async function EditarEmpleadoPage({
     ihssMontoFijo: emp.ihssMontoFijo != null ? Number(emp.ihssMontoFijo).toFixed(2) : "",
     aplicaIhss: emp.aplicaIhss,
     aplicaRap: emp.aplicaRap,
+    aplicaComisiones: emp.aplicaComisiones,
     extension: emp.extension ?? "",
   };
 
@@ -135,6 +139,7 @@ export default async function EditarEmpleadoPage({
         centrosCosto={centrosCosto}
         tieneContratoVigente={contratosVigentes > 0}
         puedeCambiarAportes={puede(usuario, "configuracion.parametros")}
+        conComisiones={conComisiones}
         volverA={`/empleados/${id}${conLista}`}
         niveles={etiquetasNiveles(await jerarquiaNominaHabilitada(prisma))}
         fotoVersion={emp.foto?.updatedAt.getTime() ?? null}

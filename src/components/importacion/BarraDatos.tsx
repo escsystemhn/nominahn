@@ -38,6 +38,8 @@ interface Props {
    * empleado). Es el tipo de planilla con que arrancan los selectores de período.
    */
   periodoPlanilla?: TipoPlanillaPeriodo;
+  /** Deducciones con la planilla de comisiones encendida: Exportar ofrece también su formato. */
+  formatoComisiones?: boolean;
   /** Al importar montos del período, puede crear los tipos de deducción que falten. */
   puedeCrearTipos?: boolean;
   /** El menú de exportar ofrece también el archivo con datos en Excel. */
@@ -58,6 +60,7 @@ export default function BarraDatos({
   notaExportar,
   elegirFilas,
   periodoPlanilla,
+  formatoComisiones = false,
   puedeCrearTipos = false,
   exportaXlsx = false,
   textoExportar = "Exportar",
@@ -185,7 +188,7 @@ export default function BarraDatos({
         )}
       </div>
 
-      {eligiendo && <ExportarSeleccion recurso={recurso} filtros={filtros} incluyePII={incluyePII} tipoPlanilla={periodoPlanilla} onCerrar={() => setEligiendo(false)} />}
+      {eligiendo && <ExportarSeleccion recurso={recurso} filtros={filtros} incluyePII={incluyePII} tipoPlanilla={periodoPlanilla} formatoComisiones={formatoComisiones} onCerrar={() => setEligiendo(false)} />}
 
       {asistente && (
         <AsistenteImportacion

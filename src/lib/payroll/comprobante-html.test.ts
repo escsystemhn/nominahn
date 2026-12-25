@@ -94,15 +94,37 @@ describe("comprobanteHtml: lo que dice", () => {
     expect(con).toContain("RTN 08019995123456 · Barrio Guamilito · Tel. 2550-0000");
   });
 
-  it("el membrete dice primero el grupo y luego la sucursal; el puesto va con el trabajador (2026-11-14)", () => {
-    const html = comprobanteHtml({ ...datos, ubicacion: ["Grupo PAGSA", "Sucursal San Pedro Sula"], division: "San Pedro Sula", puesto: "Cajera" });
+  it("sin logo: el nombre de quien paga y debajo la sucursal; el puesto va con el trabajador (2026-11-14)", () => {
+    const html = comprobanteHtml({ ...datos, ubicacion: ["Sucursal San Pedro Sula"], division: "San Pedro Sula", puesto: "Cajera" });
     const i = (t: string) => html.indexOf(t);
-    expect(i("NominaHN S. de R.L.")).toBeLessThan(i("Grupo PAGSA"));
-    expect(i("Grupo PAGSA")).toBeLessThan(i("Sucursal San Pedro Sula"));
+    expect(html).toMatch(/data-membrete-titulo>NominaHN S\. de R\.L\.</);
+    expect(i("NominaHN S. de R.L.")).toBeLessThan(i("Sucursal San Pedro Sula"));
     expect(i("Sucursal San Pedro Sula")).toBeLessThan(i("RTN 08019995123456"));
     expect(html).toContain(">Puesto<");
     expect(html).toContain(">Cajera<");
     expect(html).not.toContain(">División<");
+  });
+
+  it("con logo: basta el logo y la sucursal de donde se paga; el nombre no se repite como título (2026-12-25)", () => {
+    const logo = { src: "cid:logo", ancho: 120, alto: 40, alt: "NominaHN S. de R.L." };
+    const html = comprobanteHtml({ ...datos, ubicacion: ["Sucursal San Pedro Sula"] }, { modo: "correo", logo });
+    expect(html).toMatch(/data-membrete-titulo>Sucursal San Pedro Sula</);
+    // El nombre de quien paga sigue en el texto alterno (correo con imágenes bloqueadas) y el RTN, debajo.
+    expect(html).toContain('alt="NominaHN S. de R.L."');
+    expect(html.indexOf("Sucursal San Pedro Sula")).toBeLessThan(html.indexOf("RTN 08019995123456"));
+    const cuerpo = html.slice(html.indexOf("<body"));
+    expect(cuerpo.replace(/alt="[^"]*"/g, "")).not.toContain(">NominaHN S. de R.L.<");
+  });
+
+  it("con logo pero sin sucursal (persona del grupo mismo o empresa sin estructura), el título es quien paga", () => {
+    const html = comprobanteHtml({ ...datos, ubicacion: [], sucursal: null }, { modo: "correo", logo: { src: "cid:x", ancho: 10, alto: 10 } });
+    expect(html).toMatch(/data-membrete-titulo>NominaHN S\. de R\.L\.</);
+  });
+
+  it("sin jerarquía y con logo: la sucursal de título y la división debajo", () => {
+    const html = comprobanteHtml({ ...datos, ubicacion: ["Sucursal Norte", "División Ventas"] }, { modo: "correo", logo: { src: "cid:x", ancho: 10, alto: 10 } });
+    expect(html).toMatch(/data-membrete-titulo>Sucursal Norte</);
+    expect(html.indexOf("Sucursal Norte")).toBeLessThan(html.indexOf("División Ventas"));
   });
 
   it("«Imprimir» abre el PDF de media carta, sin script", () => {

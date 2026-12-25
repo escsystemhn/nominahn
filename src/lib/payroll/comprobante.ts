@@ -15,7 +15,7 @@ export interface DatosBoleta {
   sucursal?: string | null;
   /**
    * Las líneas de ubicación del membrete, ya rotuladas y de lo general a lo particular:
-   * «Grupo PAGSA», «Sucursal San Pedro Sula» (ver `ubicacionDeMembrete`). Sin ellas se
+   * «Sucursal San Pedro Sula» con la jerarquía (ver `ubicacionDeMembrete`). Sin ellas se
    * imprime «Sucursal …» con `sucursal`, como antes.
    */
   ubicacion?: string[];
@@ -68,13 +68,18 @@ export function avisoDeEstado(estado: string | undefined): { texto: string; marc
 export const seFirma = (d: Pick<DatosBoleta, "estado">) => !avisoDeEstado(d.estado);
 
 /**
- * Las líneas bajo el nombre de la empresa, en el orden en que se imprimen: primero
- * el grupo y la sucursal (pedido del 2026-11-14), luego RTN y contacto en una línea.
+ * El membrete: su título y las líneas de debajo, en el orden en que se imprimen.
+ *
+ * Con logo, el logo ya dice quién paga (pedido de Edbin, 2026-12-25: «el grupo está en el logo
+ * y como título, basta con el logo y la sucursal de donde se paga»): el título es la sucursal
+ * donde se paga y debajo va lo que falte (la división, sin la jerarquía) y el RTN con el
+ * contacto. Sin logo, el título es quien paga, para que algo lo nombre, y debajo la sucursal.
  */
-export function lineasDeMembrete(d: DatosBoleta): string[] {
+export function membreteDelComprobante(d: DatosBoleta, conLogo: boolean): { titulo: string; lineas: string[] } {
   const ubicacion = d.ubicacion ?? (d.sucursal ? [`Sucursal ${d.sucursal}`] : []);
   const contacto = [`RTN ${d.empresaRtn}`, d.direccion, d.telefono ? `Tel. ${d.telefono}` : null].filter(Boolean).join(" · ");
-  return [...ubicacion, contacto];
+  if (conLogo && ubicacion.length) return { titulo: ubicacion[0], lineas: [...ubicacion.slice(1), contacto] };
+  return { titulo: d.empresa, lineas: [...ubicacion, contacto] };
 }
 
 /**

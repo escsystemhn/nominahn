@@ -146,6 +146,45 @@ export async function textoDeArchivo(nombre: string, bytes: Uint8Array): Promise
 /** La hoja oculta del formato por grupo: hoja | tipo | desde | hasta. */
 export const HOJA_PERIODOS = "g360-periodos";
 
+/**
+ * La hoja oculta de los archivos de la planilla de comisiones (la plantilla de la planilla y el
+ * formato de Deducciones → Exportar): de qué planilla, grupo, sucursal y mes es. Con ella, la
+ * planilla de comisiones no acepta el de otra sucursal u otro mes y Montos del período lo rechaza.
+ */
+export const HOJA_CONTROL_COMISIONES = "g360-comisiones";
+
+/** Lo que dice la hoja de control de un archivo de comisiones. Los de antes del 2026-12-24 sólo traen la planilla. */
+export interface ControlComisiones {
+  /** La planilla de la que se descargó, si ya existía. */
+  planillaId: string | null;
+  /** El grupo (modelo `Sucursal`) y la sucursal (`Division`; null, todo el grupo). */
+  sucursalId: string | null;
+  divisionId: string | null;
+  /** «AAAA-MM». */
+  mesPago: string | null;
+  /** Para los mensajes: «Grupo PAGSA / Pagsa SPS». */
+  unidad: string | null;
+}
+
+const COLUMNAS_CONTROL = ["planilla", "grupo", "sucursal", "mesPago", "unidad"] as const;
+
+export function escribirControlComisiones(libro: ExcelJS.Workbook, c: ControlComisiones): void {
+  // Oculta del todo: Excel no la deja mostrar.
+  const hoja = libro.addWorksheet(HOJA_CONTROL_COMISIONES, { state: "veryHidden" });
+  hoja.addRow([...COLUMNAS_CONTROL]);
+  hoja.addRow([c.planillaId ?? "", c.sucursalId ?? "", c.divisionId ?? "", c.mesPago ?? "", c.unidad ?? ""]);
+}
+
+/** La hoja de control de un .xlsx subido; null si no la trae (o no se puede abrir: eso lo dice la lectura). */
+export async function leerControlComisiones(bytes: Uint8Array): Promise<ControlComisiones | null> {
+  const c = await cargarLibroXlsx(bytes);
+  if (!c.ok) return null;
+  const hoja = c.libro.getWorksheet(HOJA_CONTROL_COMISIONES);
+  if (!hoja) return null;
+  const valor = (col: number) => textoDeCelda(hoja.getRow(2).getCell(col).value).trim() || null;
+  return { planillaId: valor(1), sucursalId: valor(2), divisionId: valor(3), mesPago: valor(4), unidad: valor(5) };
+}
+
 export interface HojaDePeriodo {
   /** El nombre de la pestaña: «Quincenal», «Mensual». */
   nombre: string;
@@ -161,9 +200,11 @@ export type LecturaMontos =
       ok: true; texto: string; exportado: CeldasExportadas | null;
       /** El período para el que se descargó, si el archivo lo dice: puede no ser el que se elige al subirlo. */
       periodo: PeriodoPlanilla | null;
+      /** Es un archivo de la planilla de comisiones (trae `HOJA_CONTROL_COMISIONES`). */
+      deComisiones?: boolean;
       hojas?: undefined;
     }
-  | { ok: true; hojas: HojaDePeriodo[]; texto?: undefined; exportado?: undefined; periodo?: undefined }
+  | { ok: true; hojas: HojaDePeriodo[]; texto?: undefined; exportado?: undefined; periodo?: undefined; deComisiones?: undefined }
   | { ok: false; error: string };
 
 // ─── LO QUE TRAÍA CADA CELDA (pedido de Edbin, 2026-12-09) ──────────────────────
@@ -257,6 +298,7 @@ export async function leerArchivoDeMontos(nombre: string, bytes: Uint8Array): Pr
     return {
       ok: true, texto: lectura.texto, exportado: exportado ? (exportado.get(principal?.name ?? "") ?? new Map()) : null,
       periodo: periodoDelArchivo(nombre, lectura.texto, c.libro),
+      ...(c.libro.getWorksheet(HOJA_CONTROL_COMISIONES) ? { deComisiones: true } : {}),
     };
   }
 

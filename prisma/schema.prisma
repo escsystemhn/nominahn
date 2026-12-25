@@ -656,6 +656,12 @@ model Empleado {
    */
   aplicaIhss         Boolean        @default(true)
   aplicaRap          Boolean        @default(true)
+  /**
+   * Gana comisiones sobre ventas: entra en la planilla de comisiones de su sucursal (pedido
+   * de Edbin, 2026-12-24: «son empleados de ventas, pero no todos»). Sólo cuenta con el módulo
+   * encendido. Sus deducciones son las mismas de la quincenal o la mensual.
+   */
+  aplicaComisiones   Boolean        @default(false)
   userId             String?        @unique
   user               User?          @relation(fields: [userId], references: [id])
   createdAt          DateTime       @default(now())

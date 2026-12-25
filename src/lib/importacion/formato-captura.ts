@@ -29,7 +29,8 @@ import ExcelJS from "exceljs";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { CODIGO_ISR_FIJO, CODIGO_RAP_FIJO } from "@/lib/payroll/deducciones";
 import { etiquetaPeriodo, frasePeriodo, periodoQueContiene, rangoPeriodo, ETIQUETA_TIPO_PLANILLA, nombreArchivoPeriodo, type PeriodoPlanilla } from "@/lib/payroll/periodos-planilla";
-import { HOJA_PERIODOS, escribirExportado, type CeldaExportada } from "./xlsx";
+import { HOJA_PERIODOS, escribirControlComisiones, escribirExportado, type CeldaExportada, type ControlComisiones } from "./xlsx";
+import { nombreMes } from "@/lib/payroll/planilla-comisiones";
 import type { Money } from "@/lib/payroll/money";
 import { NOTA_RAP_MANUAL, notasDias, type TipoColumna } from "./montos-periodo";
 import { HORAS_MAXIMAS_PERIODO, RECARGOS, type ClaveRecargo } from "@/lib/payroll/horas-extra-periodo";
@@ -350,6 +351,145 @@ export async function construirFormatoGrupo(d: DatosFormatoGrupo): Promise<Uint8
   return new Uint8Array(await libro.xlsx.writeBuffer());
 }
 
+/** Un grupo (modelo `Sucursal`) con sus sucursales (`Division`) y departamentos, para armar las secciones. */
+export interface SucursalConDeptos {
+  id: string;
+  nombre: string;
+  divisiones: Array<{ id: string; nombre: string }>;
+  departamentos: Array<{ id: string; nombre: string; codigo: string | null; divisionId: string | null }>;
+}
+
+/**
+ * Las secciones de la hoja en orden: cada sucursal (o división) con sus departamentos por código.
+ * `divisionId` es la sucursal de la sección (null: la sucursal sin divisiones, o sus departamentos
+ * sin división).
+ */
+export function unidadesDe(sucursales: readonly SucursalConDeptos[], conDivisiones: boolean, sinDivision: string) {
+  const unidades: Array<{ nombre: string; divisionId: string | null; departamentos: SucursalConDeptos["departamentos"] }> = [];
+  for (const s of sucursales) {
+    const deptos = [...s.departamentos].sort(porCodigoYNombre);
+    if (!conDivisiones) {
+      unidades.push({ nombre: s.nombre, divisionId: null, departamentos: deptos });
+      continue;
+    }
+    for (const v of [...s.divisiones].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))) {
+      unidades.push({ nombre: v.nombre, divisionId: v.id, departamentos: deptos.filter((d) => d.divisionId === v.id) });
+    }
+    const sueltos = deptos.filter((d) => !d.divisionId);
+    if (sueltos.length) unidades.push({ nombre: `${s.nombre}, ${sinDivision.toLowerCase()}`, divisionId: null, departamentos: sueltos });
+  }
+  return unidades;
+}
+
+// ─── FORMATO DE COMISIONES (2026-12-24) ──────────────────────────────────────
+//
+// Pedido de Edbin: «generar la plantilla de deducciones para las comisiones de la misma forma
+// que las ordinarias». Desde Deducciones → Exportar, para un grupo (todas sus sucursales, una
+// debajo de otra) o una sucursal y un mes de pago: los marcados «Gana comisiones» por
+// departamento, con la comisión, la retención del ISR y la del RAP, las mismas deducciones del
+// formato de la empresa y los totales por fila. Se sube en la planilla de comisiones de ese
+// grupo o sucursal y mes (`validarComisiones`); la hoja oculta `HOJA_CONTROL_COMISIONES` dice de
+// cuál es, aunque la planilla todavía no exista al descargarlo.
+
+export interface DatosFormatoComisiones {
+  /** El grupo (o la sucursal, sin divisiones), para el título. */
+  grupo: string;
+  /** «Sucursal» o «División», según la estructura, y su plural. */
+  etiquetaSucursal: string;
+  etiquetaSucursales: string;
+  /** Una sección: el formato de una sucursal. Varias: una debajo de otra, con el total del grupo. */
+  secciones: SeccionFormato[];
+  /** La retención del ISR y la del RAP primero, luego las de la empresa. */
+  columnas: TipoColumna[];
+  /** «AAAA-MM». */
+  mesPago: string;
+  mesVentas: string;
+  /** Lo que ya tiene la planilla de comisiones del mes (null, vacía). */
+  comision: (empleadoId: string) => Money | null;
+  monto: DatosFormato["monto"];
+  control: ControlComisiones;
+  /** La planilla de comisiones de ese mes, si ya existe: lo dicen las instrucciones. */
+  planillaExiste: boolean;
+}
+
+/** «comisiones_Grupo-PAGSA_2026-12.xlsx». */
+export function nombreArchivoFormatoComisiones(unidad: string, mesPago: string): string {
+  return `comisiones_${paraArchivo(unidad) || "sucursal"}_${mesPago}.xlsx`;
+}
+
+export async function construirFormatoComisiones(d: DatosFormatoComisiones): Promise<Uint8Array> {
+  const libro = nuevoLibro();
+  const porGrupo = d.secciones.length > 1;
+  const unica = d.secciones.length === 1 ? d.secciones[0].nombre : null;
+  await escribirHoja(libro, {
+    nombre: "Comisiones",
+    titulos: [
+      d.grupo.toLocaleUpperCase("es-HN"),
+      `Planilla de comisiones: ventas de ${nombreMes(d.mesVentas)}, pagadas en ${nombreMes(d.mesPago)}`,
+      porGrupo
+        ? `Comisión y deducciones por ${d.etiquetaSucursal.toLowerCase()}, una debajo de otra.`
+        : unica && unica !== d.grupo ? `${d.etiquetaSucursal}: ${unica}` : "Comisión y deducciones por departamento.",
+      "Escriba en Lempiras la comisión de cada vendedor y lo que se le descuenta de cada tipo; deje en blanco lo que no aplica. El código del empleado es la referencia. Los totales se calculan solos.",
+    ],
+    secciones: d.secciones,
+    porGrupo: porGrupo ? { grupo: d.grupo, etiquetaSucursal: d.etiquetaSucursal } : null,
+    columnas: d.columnas,
+    monto: d.monto,
+    horas: null,
+    dias: null,
+    diasTope: 30,
+    periodo: periodoQueContiene("MENSUAL", `${d.mesPago}-01`),
+    traidos: null,
+    // Al importar se reemplazan todas las líneas: no hace falta recordar qué traía cada celda.
+    exportado: [],
+    comision: d.comision,
+  });
+  agregarInstrucciones(libro, notasFormatoComisiones(d));
+  escribirControlComisiones(libro, d.control);
+  return new Uint8Array(await libro.xlsx.writeBuffer());
+}
+
+export function notasFormatoComisiones(d: Pick<DatosFormatoComisiones, "grupo" | "secciones" | "mesPago" | "mesVentas" | "control" | "planillaExiste" | "etiquetaSucursales">): string[] {
+  const unidad = d.control.unidad ?? d.grupo;
+  const pago = nombreMes(d.mesPago);
+  return [
+    `Planilla de comisiones de ${unidad}: ventas de ${nombreMes(d.mesVentas)}, pagadas en ${pago}. Van los empleados marcados «Gana comisiones» en su ficha, por departamento${d.secciones.length > 1 ? `, con las ${d.etiquetaSucursales.toLowerCase()} una debajo de otra` : ""}.`,
+    "Escriba en Lempiras la comisión de cada vendedor y lo que se le descuenta de cada tipo. Deje en blanco lo que no aplica: una fila sin comisión ni descuentos no entra en la planilla.",
+    d.planillaExiste
+      ? `Súbalo en la planilla de comisiones de ${unidad} de ${pago}: Planillas → esa planilla → «Llenar con la plantilla». Antes de aplicar verá cada línea y los totales.`
+      : `Todavía no hay planilla de comisiones de ${unidad} de ${pago}. Créela en Planillas → Nueva planilla → Comisiones, con ${unidad} y el mes de pago ${pago}, y suba este archivo ahí («Llenar con la plantilla»). Antes de aplicar verá cada línea y los totales.`,
+    "Al aplicarlo, lo que trae el archivo reemplaza todas las líneas de esa planilla de comisiones: quien no venga con montos queda fuera.",
+    "El archivo es de ese grupo o sucursal y de ese mes: no se puede subir en la planilla de otra sucursal o de otro mes, ni en Deducciones → Importar → Montos del período. No cambie el nombre de las hojas.",
+    "El código del empleado es la referencia: es lo único que se lee para saber de quién es la fila. Por eso la hoja está protegida y sólo se pueden escribir los montos. Si necesita quitar la protección: Revisar → Desproteger hoja (no tiene contraseña).",
+    "«Retención en la Fuente» y «Retención RAP» son el ISR y el aporte RAP del trabajador sobre la comisión, como los calcula el ERP de ventas. El IHSS, el INFOP y el impuesto vecinal no van aquí: se cobran en la planilla ordinaria.",
+    "Las demás columnas son las mismas deducciones del formato de las planillas ordinarias. Lo que escriba en una de préstamo se descuenta de la comisión, pero no rebaja el saldo del préstamo en el sistema.",
+    "«Total deducciones» y «Total a pagar» se calculan solos; al importar deben cuadrar con lo escrito. Las filas «Depto.», «Total» y las del nombre de la sucursal no se importan.",
+    "Un vendedor que no aparece: márquelo «Gana comisiones» en su ficha (Empleados → Editar) y vuelva a descargar el formato.",
+    "Debajo de cada encabezado de deducción va el código del tipo, entre paréntesis: con él se reconoce la columna aunque el tipo cambie de nombre. No lo borre.",
+  ];
+}
+
+/**
+ * Las columnas elegidas en el formato de comisiones, guardadas como el formato de la empresa (las
+ * deducciones son las mismas que en las ordinarias): no mueve la retención del ISR ni la del RAP
+ * de la ordinaria, que aquí van siempre, ni cambia lo de los días y las horas extra. Pura.
+ */
+export function formatoConColumnasDeComisiones(guardado: FormatoGuardado | null, todas: readonly string[], elegidas: readonly string[]): FormatoGuardado {
+  const deLey = new Set<string>([CODIGO_ISR_FIJO, CODIGO_RAP_FIJO]);
+  const columnas = elegidas.filter((c) => !deLey.has(c));
+  // Cada una de ley vuelve a su lugar de antes en la lista (o al final, si la lista se acortó).
+  (guardado?.columnas ?? []).forEach((c, i) => {
+    if (deLey.has(c)) columnas.splice(Math.min(i, columnas.length), 0, c);
+  });
+  const van = new Set(elegidas);
+  return {
+    columnas,
+    ocultas: [...todas.filter((c) => !deLey.has(c) && !van.has(c)), ...(guardado?.ocultas ?? []).filter((c) => deLey.has(c))],
+    horasExtra: guardado?.horasExtra ?? false,
+    diasTrabajados: guardado?.diasTrabajados ?? true,
+  };
+}
+
 // ─── UNA HOJA ────────────────────────────────────────────────────────────────
 
 interface HojaAEscribir {
@@ -369,22 +509,36 @@ interface HojaAEscribir {
   traidos: MontosTraidos | null;
   /** Aquí se anota lo que trae cada celda con algo: va a la hoja oculta `HOJA_EXPORTADO`. */
   exportado: CeldaExportada[];
+  /**
+   * Formato de comisiones: la comisión de hoy de cada uno (null, vacía). Con esto lleva la columna
+   * «Comisión» antes de las deducciones y, al final, «Total deducciones» y «Total a pagar» por fila.
+   */
+  comision?: ((empleadoId: string) => Money | null) | null;
 }
 
 /** Los días, en otro tono que las horas extra y que los Lempiras. */
 const CABECERA_DIAS = "FFE3EEDC";
 const CELDA_DIAS = "FFF6FAF3";
+/** La comisión: lo que se paga, en otro tono que lo que se descuenta. */
+const CABECERA_COMISION = "FFD9EDE4";
+const CELDA_COMISION = "FFF3FAF6";
 
 async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<void> {
   const recargos = h.horas ? RECARGOS : [];
-  /** Los días trabajados, si van: justo después del nombre. */
+  /** La comisión, si es el formato de comisiones: justo después del nombre. Lleva también los totales por fila. */
+  const conComision = !!h.comision;
+  const COM = FIJAS + 1;
+  /** Los días trabajados, si van: después del nombre (y de la comisión). */
   const conDias = !!h.dias;
-  const DIAS = FIJAS + 1;
+  const DIAS = FIJAS + (conComision ? 1 : 0) + 1;
   /** Primera columna de horas extra: después del código, el nombre y, si van, los días. */
-  const HE = FIJAS + (conDias ? 1 : 0) + 1;
+  const HE = DIAS + (conDias ? 1 : 0);
   /** Primera columna de deducción: después de los días y las horas extra, si van. */
   const DED = HE + recargos.length;
-  const ultima = DED - 1 + h.columnas.length;
+  /** Formato de comisiones: «Total deducciones» y «Total a pagar», después de las deducciones. */
+  const TOTAL_DED = DED + h.columnas.length;
+  const NETO = TOTAL_DED + 1;
+  const ultima = conComision ? NETO : DED - 1 + h.columnas.length;
   const hoja = libro.addWorksheet(h.nombre, {
     views: [{ state: "frozen", xSplit: FIJAS, ySplit: TITULO + 2, showGridLines: false }],
     pageSetup: {
@@ -396,6 +550,7 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
   });
   hoja.getColumn(1).width = 11;
   hoja.getColumn(2).width = 40;
+  if (conComision) for (const c of [COM, TOTAL_DED, NETO]) hoja.getColumn(c).width = 14;
   if (conDias) hoja.getColumn(DIAS).width = 11;
   recargos.forEach((_, k) => { hoja.getColumn(HE + k).width = 11; });
   // Cada columna del ancho de su nombre (entre 13 y 22): así el código cabe debajo, en la tercera línea.
@@ -433,6 +588,12 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
   };
   encabezado(1, "Código", "Empl.");
   encabezado(2, "Nombre del", "Empleado");
+  // «Comisión del mes» y los totales: el importador de comisiones los reconoce por su nombre.
+  if (conComision) {
+    encabezado(COM, "Comisión", "del mes", CABECERA_COMISION);
+    encabezado(TOTAL_DED, "Total", "deducciones");
+    encabezado(NETO, "Total", "a pagar", CABECERA_COMISION);
+  }
   // Los días primero: «Días» arriba, «trabajados» abajo y su código, chico.
   if (conDias) {
     encabezado(DIAS, "Días", {
@@ -510,6 +671,20 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: GRIS } };
         }
         fila.getCell(1).alignment = { horizontal: "center" };
+        if (conComision) {
+          const celda = fila.getCell(COM);
+          const m = h.comision?.(e.id) ?? null;
+          celda.value = m && !m.isZero() ? Number(m.toFixed(2)) : null;
+          celda.numFmt = MONTO;
+          celda.border = BORDES;
+          celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: CELDA_COMISION } };
+          celda.protection = { locked: false };
+          celda.dataValidation = {
+            type: "decimal", operator: "between", allowBlank: true, formulae: [0, MONTO_MAXIMO],
+            showErrorMessage: true, errorStyle: "stop", errorTitle: "Comisión no válida",
+            error: "Escriba la comisión en Lempiras, de 0 en adelante. Sin comisión ni descuentos, la fila no entra en la planilla.",
+          };
+        }
         if (conDias) {
           const celda = fila.getCell(DIAS);
           celda.value = h.dias?.(e.id) ?? null;
@@ -556,9 +731,24 @@ async function escribirHoja(libro: ExcelJS.Workbook, h: HojaAEscribir): Promise<
           celda.dataValidation = {
             type: "decimal", operator: "between", allowBlank: true, formulae: [0, MONTO_MAXIMO],
             showErrorMessage: true, errorStyle: "stop", errorTitle: "Monto no válido",
-            error: "Escriba un monto en Lempiras, de 0 en adelante. Borrado o 0: no se cobra en este período.",
+            error: conComision
+              ? "Escriba en Lempiras lo que se descuenta de la comisión, de 0 en adelante. Borrado o 0: no se descuenta."
+              : "Escriba un monto en Lempiras, de 0 en adelante. Borrado o 0: no se cobra en este período.",
           };
         });
+        // Los totales de la fila, con fórmula y bloqueados: al importar deben cuadrar con lo escrito.
+        if (conComision) {
+          const deducciones = h.columnas.length ? { formula: `SUM(${letra(DED)}${r}:${letra(TOTAL_DED - 1)}${r})` } : 0;
+          fila.getCell(TOTAL_DED).value = deducciones;
+          fila.getCell(NETO).value = { formula: `${letra(COM)}${r}-${letra(TOTAL_DED)}${r}` };
+          for (const c of [TOTAL_DED, NETO]) {
+            const celda = fila.getCell(c);
+            celda.numFmt = MONTO;
+            celda.border = BORDES;
+            celda.font = { bold: c === NETO, color: { argb: TINTA } };
+            celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: GRIS } };
+          }
+        }
         r++;
       }
       // Subtotal del departamento.

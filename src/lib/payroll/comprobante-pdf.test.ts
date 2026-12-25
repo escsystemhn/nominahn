@@ -42,7 +42,7 @@ describe("pdfComprobante", () => {
   it("cada copia cabe en media hoja aun en el caso más largo (4 ingresos, 13 deducciones, aviso, logo)", () => {
     const largo = {
       ...datos, estado: "BORRADOR",
-      ubicacion: ["Grupo PAGSA", "Sucursal San Pedro Sula"], puesto: "Supervisora de cajas", departamento: "Ventas al detalle",
+      ubicacion: ["Sucursal San Pedro Sula", "División de un nombre largo para probar"], puesto: "Supervisora de cajas", departamento: "Ventas al detalle",
       direccion: "Barrio Guamilito, 3 calle, 8 avenida N.O., frente al mercado, San Pedro Sula, Cortés",
       ingresos: Array.from({ length: 4 }, (_, i) => [`Ingreso ${i + 1}`, "L 10,000.00"] as [string, string]),
       deducciones: Array.from({ length: 13 }, (_, i) => [`Deducción ${i + 1}`, "L 1,000.00"] as [string, string]),

@@ -20,7 +20,7 @@ export const NINGUNA_COLUMNA = "_";
 export const CLAVES_COLUMNA = [
   "codigo", "identidad", "rtn", "ihss", "rap",
   "sucursal", "division", "departamento", "puesto", "jefe", "centroCosto",
-  "frecuencia", "contrato", "ingreso", "antiguedad", "salida", "estado",
+  "frecuencia", "contrato", "comisiones", "ingreso", "antiguedad", "salida", "estado",
   "salario", "banco", "cuenta",
   "correo", "extension", "telefono", "correoPersonal",
   "genero", "estadoCivil", "nacimiento",
@@ -46,6 +46,8 @@ export interface DefColumna {
   desc?: boolean;
   /** Sólo existe con el nivel División encendido (la «sucursal» de la jerarquía). */
   requiereDivisiones?: boolean;
+  /** Sólo existe con el módulo de la planilla de comisiones encendido. */
+  requiereComisiones?: boolean;
 }
 
 const fija = (texto: string) => () => texto;
@@ -66,6 +68,7 @@ export const COLUMNAS: readonly DefColumna[] = [
 
   { clave: "frecuencia", etiqueta: fija("Frecuencia de pago"), grupo: "Laboral", pii: false, porOmision: false, orden: "frecuencia" },
   { clave: "contrato", etiqueta: fija("Tipo de contrato"), grupo: "Laboral", pii: false, porOmision: false, orden: "contrato" },
+  { clave: "comisiones", etiqueta: fija("Gana comisiones"), grupo: "Laboral", pii: false, porOmision: false, requiereComisiones: true },
   { clave: "ingreso", etiqueta: fija("Ingreso"), grupo: "Laboral", pii: false, porOmision: true, orden: "ingreso", desc: true },
   { clave: "antiguedad", etiqueta: fija("Antigüedad"), grupo: "Laboral", pii: false, porOmision: false, orden: "antiguedad", desc: true },
   { clave: "salida", etiqueta: fija("Fecha de salida"), grupo: "Laboral", pii: true, porOmision: false, orden: "salida", desc: true },
@@ -89,11 +92,15 @@ export const COLUMNAS: readonly DefColumna[] = [
 export interface OpcionesColumnas {
   vePII: boolean;
   conDivisiones: boolean;
+  /** Módulo de la planilla de comisiones encendido. */
+  conComisiones?: boolean;
 }
 
 /** Las columnas que esta persona puede elegir, en el orden del catálogo. */
-export function columnasDisponibles({ vePII, conDivisiones }: OpcionesColumnas): DefColumna[] {
-  return COLUMNAS.filter((c) => (vePII || !c.pii) && (conDivisiones || !c.requiereDivisiones));
+export function columnasDisponibles({ vePII, conDivisiones, conComisiones = false }: OpcionesColumnas): DefColumna[] {
+  return COLUMNAS.filter(
+    (c) => (vePII || !c.pii) && (conDivisiones || !c.requiereDivisiones) && (conComisiones || !c.requiereComisiones),
+  );
 }
 
 export function columnasPorOmision(opciones: OpcionesColumnas): ClaveColumna[] {
