@@ -13,7 +13,7 @@ R.c("server/chunks/[root-of-the-server]__1v1-l-83czzsr._.js")
 R.c("server/chunks/src_lib_organizacion_estructura-bd_ts_1prmsxfr970ap._.js")
 R.c("server/chunks/[root-of-the-server]__0xhtznaza_mk6._.js")
 R.c("server/chunks/_18b73wcadgig1._.js")
-R.c("server/chunks/_0wnwx_cnscpbs._.js")
+R.c("server/chunks/_1g0x8c1dd1w4v._.js")
 R.c("server/chunks/_next-internal_server_app_api_empleados_[id]_route_actions_11zf14llsl8ql.js")
 R.m(30342)
 module.exports=R.m(30342).exports

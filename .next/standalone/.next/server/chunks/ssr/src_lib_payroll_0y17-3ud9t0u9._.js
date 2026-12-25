@@ -1,3 +1,0 @@
-module.exports=[96983,a=>{"use strict";a.i(29099),a.i(23638),a.s(["f",0,function(a){return"MENSUAL"===a?30:"QUINCENAL"===a?15:7}])},40680,a=>{"use strict";let b=["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];function c(a){let[c,d]=a.split("-").map(Number);return`${b[d-1]} de ${c}`}function d(a){return a.toISOString().slice(0,7)}function e(a){return a?c(d(a)):null}a.s(["L",0,function(a){let b=c(d(a.fechaInicio)),f=e(a.mesVentas);return f?`Ventas de ${f}, pagadas en ${b}`:`Pagadas en ${b}`},"f",0,d,"G",0,c,"R",0,e])}];
-
-//# sourceMappingURL=src_lib_payroll_0y17-3ud9t0u9._.js.map

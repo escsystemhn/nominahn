@@ -519,6 +519,14 @@
       "namedRegex": "^/api/planillas/(?<nxtPid>[^/]+?)/comisiones/confirmar(?:/)?$"
     },
     {
+      "page": "/api/planillas/[id]/comisiones/marcar",
+      "regex": "^/api/planillas/([^/]+?)/comisiones/marcar(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/planillas/(?<nxtPid>[^/]+?)/comisiones/marcar(?:/)?$"
+    },
+    {
       "page": "/api/planillas/[id]/email",
       "regex": "^/api/planillas/([^/]+?)/email(?:/)?$",
       "routeKeys": {
@@ -1131,6 +1139,12 @@
       "regex": "^/api/exportar/deducciones/formato(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/exportar/deducciones/formato(?:/)?$"
+    },
+    {
+      "page": "/api/exportar/deducciones/formato-comisiones",
+      "regex": "^/api/exportar/deducciones/formato\\-comisiones(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/exportar/deducciones/formato\\-comisiones(?:/)?$"
     },
     {
       "page": "/api/exportar/deducciones/formato-grupo",

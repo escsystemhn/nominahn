@@ -1,0 +1,3 @@
+module.exports=[17004,e=>{"use strict";let s="PLANILLA_COMISIONES";async function a(e){let a=await e.configuracionSistema.findUnique({where:{clave:s},select:{valor:!0}});return a?.valor.trim().toLowerCase()==="true"}async function r(e,a){let r=a?"true":"false";await e.configuracionSistema.upsert({where:{clave:s},update:{valor:r},create:{clave:s,valor:r,descripcion:"Planilla de comisiones: comisiones sobre ventas y sus deducciones, importadas por plantilla"}})}e.s(["X",0,s,"Q",0,a,"y",0,r])},10263,e=>{e.v(s=>Promise.all(["server/chunks/src_lib_payroll_distribucion-quincenal-bd_ts_14gx0bfdetwta._.js","server/chunks/src_lib_payroll_parametros-bd_ts_0auj9q9cx_bu-._.js"].map(s=>e.l(s))).then(()=>s(68883)))}];
+
+//# sourceMappingURL=src_lib_payroll_21c770o1-wra3._.js.map

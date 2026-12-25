@@ -4,7 +4,7 @@ module.exports=[56405,t=>{"use strict";var e=t.i(94775),i=t.i(21793),a=t.i(85305
       ${[...p,...s].join("\n      ")}
       <tr><td style="${h};padding-right:10px">${c(i)}</td><td align="right" style="${h};text-align:right;${g}">${c(a)}</td></tr>
     </tbody>
-  </table>`}t.s(["P",0,o,"N",0,function(t){return{filename:"logo.png",content:t,contentType:"image/png",cid:o,contentDisposition:"inline"}},"r",0,function(t,o={}){var x;let $,f,b,y,u,v,w,z,E,F=o.modo??"pantalla",k=(0,a._)(t.estado),P=Math.max(t.ingresos.length,t.deducciones.length,1),j=[t.emitido?`Emitido el ${t.emitido} con ${e.f}.`:`Emitido con ${e.f}.`,a.S].join(" ");return`<!DOCTYPE html>
+  </table>`}t.s(["P",0,o,"N",0,function(t){return{filename:"logo.png",content:t,contentType:"image/png",cid:o,contentDisposition:"inline"}},"r",0,function(t,o={}){var x;let $,f,b,y,u,v,w,z,E,F,k=o.modo??"pantalla",P=(0,a._)(t.estado),j=Math.max(t.ingresos.length,t.deducciones.length,1),D=[t.emitido?`Emitido el ${t.emitido} con ${e.f}.`:`Emitido con ${e.f}.`,a.S].join(" ");return`<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
@@ -34,17 +34,17 @@ module.exports=[56405,t=>{"use strict";var e=t.i(94775),i=t.i(21793),a=t.i(85305
 </style>
 </head>
 <body style="margin:0;padding:0;background:#EEF2F4;font-family:${s};color:${n}">
-${"pantalla"===F?($=`display:inline-block;padding:7px 14px;border-radius:6px;font-size:13px;font-weight:500;text-decoration:none;font-family:${s}`,f=o.urlPdf?`<a href="${c(o.urlPdf)}" style="${$};color:${l};border:1px solid ${d};background:#fff">Descargar PDF</a>`:"",b=o.urlPdf?`<a href="${c(o.urlPdf)}?modo=imprimir" target="_blank" rel="noopener" title="Hoja carta con dos copias: empleado y empresa" style="${$};color:#fff;background:${l};border:1px solid ${l};margin-left:8px">Imprimir</a>`:"",f||b?`<nav class="no-imprimir" aria-label="Acciones del comprobante" style="max-width:680px;margin:0 auto;padding:16px 12px 0;text-align:right">${f}${b}</nav>`:""):""}
+${"pantalla"===k?($=`display:inline-block;padding:7px 14px;border-radius:6px;font-size:13px;font-weight:500;text-decoration:none;font-family:${s}`,f=o.urlPdf?`<a href="${c(o.urlPdf)}" style="${$};color:${l};border:1px solid ${d};background:#fff">Descargar PDF</a>`:"",b=o.urlPdf?`<a href="${c(o.urlPdf)}?modo=imprimir" target="_blank" rel="noopener" title="Hoja carta con dos copias: empleado y empresa" style="${$};color:#fff;background:${l};border:1px solid ${l};margin-left:8px">Imprimir</a>`:"",f||b?`<nav class="no-imprimir" aria-label="Acciones del comprobante" style="max-width:680px;margin:0 auto;padding:16px 12px 0;text-align:right">${f}${b}</nav>`:""):""}
 <main>
 ${h()}<tr><td class="marco" align="center" style="padding:16px 12px 32px">
   <table class="hoja" role="presentation" width="680" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:680px;border-collapse:separate;background:#fff;border:1px solid ${d};text-align:left">
     <tr><td class="interior" style="padding:32px 36px;font-family:${s}">
-${k?`<p style="margin:0 0 20px;padding:9px 12px;border:1.5px solid ${p};color:${p};font-size:13px;font-weight:600">${c(k.texto)}</p>`:""}
-${y=(x=o.logo)?(0,i.l)(x.ancho,x.alto,i.g,i.b):null,u=x&&y?`<img src="${c(x.src)}" width="${y.ancho}" height="${y.alto}" alt="${c(x.alt??"")}" style="display:block;border:0;margin:0 0 12px">`:"",v=t=>`<div style="font-size:12px;line-height:1.5;color:${r}">${c(t)}</div>`,w=t.fechaPago?v(`Fecha de pago ${t.fechaPago}`):"",`${h()}<tr>
+${P?`<p style="margin:0 0 20px;padding:9px 12px;border:1.5px solid ${p};color:${p};font-size:13px;font-weight:600">${c(P.texto)}</p>`:""}
+${y=(x=o.logo)?(0,i.l)(x.ancho,x.alto,i.g,i.b):null,u=x&&y?`<img src="${c(x.src)}" width="${y.ancho}" height="${y.alto}" alt="${c(x.alt??"")}" style="display:block;border:0;margin:0 0 12px">`:"",v=t=>`<div style="font-size:12px;line-height:1.5;color:${r}">${c(t)}</div>`,w=t.fechaPago?v(`Fecha de pago ${t.fechaPago}`):"",z=(0,a.C)(t,!!u),`${h()}<tr>
   <td class="apila" valign="top" style="vertical-align:top;padding:0 24px 0 0">
     ${u}
-    <div style="font-size:15px;line-height:1.35;font-weight:600;color:${l}">${c(t.empresa)}</div>
-    ${(0,a.y)(t).map(v).join("\n    ")}
+    <div style="font-size:15px;line-height:1.35;font-weight:600;color:${l}" data-membrete-titulo>${c(z.titulo)}</div>
+    ${z.lineas.map(v).join("\n    ")}
   </td>
   <td class="apila datos-doc" valign="top" align="right" width="210" style="vertical-align:top;text-align:right">
     <h1 style="margin:0;font-size:15px;line-height:1.35;font-weight:600;color:${l}">Comprobante de pago</h1>
@@ -53,10 +53,10 @@ ${y=(x=o.logo)?(0,i.l)(x.ancho,x.alto,i.g,i.b):null,u=x&&y?`<img src="${c(x.src)
     ${w}
   </td>
 </tr></table>`}
-${z=([t,e])=>`<td valign="top" width="50%" style="vertical-align:top;padding:6px 12px 0 0;font-size:12px;line-height:1.4"><div style="color:${r}">${c(t)}</div><div style="color:${n}">${c(e)}</div></td>`,E=(0,a.a)(t).map(t=>`<tr>${t.map(z).join("")}${t.length<2?'<td width="50%"></td>':""}</tr>`),`${h(`margin-top:20px;border-top:2px solid ${l}`)}<tr>
+${E=([t,e])=>`<td valign="top" width="50%" style="vertical-align:top;padding:6px 12px 0 0;font-size:12px;line-height:1.4"><div style="color:${r}">${c(t)}</div><div style="color:${n}">${c(e)}</div></td>`,F=(0,a.a)(t).map(t=>`<tr>${t.map(E).join("")}${t.length<2?'<td width="50%"></td>':""}</tr>`),`${h(`margin-top:20px;border-top:2px solid ${l}`)}<tr>
   <td class="apila" valign="top" style="vertical-align:top;padding:16px 24px 20px 0">
     <div style="font-size:16px;line-height:1.3;font-weight:600;color:${l}">${c(t.nombreEmpleado)}</div>
-    ${h("margin-top:2px")}${E.join("")}</table>
+    ${h("margin-top:2px")}${F.join("")}</table>
   </td>
   <td class="apila bloque-neto" valign="top" align="right" width="210" style="vertical-align:top;text-align:right;padding:16px 0 20px">
     <div style="font-size:12px;line-height:1.4;color:${r}">Neto a recibir</div>
@@ -64,16 +64,16 @@ ${z=([t,e])=>`<td valign="top" width="50%" style="vertical-align:top;padding:6px
   </td>
 </tr></table>`}
 ${h()}<tr>
-  <td class="apila" valign="top" width="50%" style="vertical-align:top;padding:4px 16px 0 0">${m("Ingresos",t.ingresos,"Total devengado",t.totalBruto,P)}</td>
-  <td class="apila columna-der" valign="top" width="50%" style="vertical-align:top;padding:4px 0 0 16px">${m("Deducciones",t.deducciones,"Total deducciones",t.totalDeducciones,P)}</td>
+  <td class="apila" valign="top" width="50%" style="vertical-align:top;padding:4px 16px 0 0">${m("Ingresos",t.ingresos,"Total devengado",t.totalBruto,j)}</td>
+  <td class="apila columna-der" valign="top" width="50%" style="vertical-align:top;padding:4px 0 0 16px">${m("Deducciones",t.deducciones,"Total deducciones",t.totalDeducciones,j)}</td>
 </tr></table>
 ${function(t,e){let i=t.netoEnLetras?`<p style="margin:18px 0 0;font-size:12px;line-height:1.5;color:${n}"><span style="color:${r}">Son:</span> ${c(t.netoEnLetras)}</p>`:"";if(!e)return i;let a=`border-top:1px solid ${l};padding-top:5px;font-size:11.5px;line-height:1.4;color:${r}`;return`${i}
 ${h("margin-top:52px").replace("<table ",'<table class="firma" ')}<tr>
   <td class="apila" style="${a}">Recib\xed conforme (firma del trabajador)</td>
   <td class="relleno" width="28">&nbsp;</td>
   <td class="apila fecha-firma" width="150" style="${a}">Fecha</td>
-</tr></table>`}(t,"pantalla"===F&&(0,a.M)(t))}
-<p style="margin:28px 0 0;font-size:11px;line-height:1.5;color:${r}">${c(j)}</p>
+</tr></table>`}(t,"pantalla"===k&&(0,a.M)(t))}
+<p style="margin:28px 0 0;font-size:11px;line-height:1.5;color:${r}">${c(D)}</p>
     </td></tr>
   </table>
 </td></tr></table>
