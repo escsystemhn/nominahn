@@ -3,8 +3,12 @@
 /**
  * Llenar una planilla de comisiones con la plantilla: descargarla, subirla llena, revisar
  * lo que se leyó y aplicarlo. Sólo en borrador; aplicar reemplaza todas las líneas.
+ *
+ * Vive en la planilla y, `embebido`, en Deducciones → Importar al elegir «Comisiones» (pedido de
+ * Edbin, 2026-12-28: importarla donde se importan las deducciones ordinarias).
  */
 
+import Link from "next/link";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAvisos } from "@/components/ui/Avisos";
@@ -36,7 +40,7 @@ interface Revision {
 
 const POR: Record<ColumnaLeida["por"], string> = { NOMBRE: "por su nombre", PARECIDO: "por parecido", RECORDADA: "recordada" };
 
-export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar = false, marcados, unidad }: {
+export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar = false, marcados, unidad, embebido = false }: {
   planillaId: string;
   conLineas: boolean;
   /** `deducciones.configurar`: puede decir a qué tipo va una columna que no se reconoce (queda recordada). */
@@ -45,6 +49,8 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
   marcados?: number;
   /** El nombre de la unidad de la planilla, para el aviso. */
   unidad?: string;
+  /** Dentro de otra ventana (Deducciones → Importar): sin marco ni título, y al aplicar ofrece abrir la planilla. */
+  embebido?: boolean;
 }) {
   const router = useRouter();
   const { avisar } = useAvisos();
@@ -55,6 +61,8 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
   /** Columna desconocida → código del tipo elegido. */
   const [asignadas, setAsignadas] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  /** Embebido: lo que quedó al aplicar, con el enlace a la planilla. */
+  const [aplicado, setAplicado] = useState<{ empleados: number; totalNeto: string } | null>(null);
 
   function otroArchivo() {
     setRevision(null);
@@ -68,6 +76,7 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
     if (!archivo) return;
     setOcupado("revisar");
     setError(null);
+    setAplicado(null);
     try {
       const form = new FormData();
       form.append("archivo", archivo);
@@ -144,6 +153,7 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
       if (!r.ok) throw new Error(d.error ?? "No se pudo aplicar.");
       avisar.exito(`Planilla llena: ${d.empleados} ${d.empleados === 1 ? "empleado" : "empleados"}, neto ${formatCurrency(d.totalNeto)}.`);
       otroArchivo();
+      if (embebido) setAplicado({ empleados: d.empleados, totalNeto: d.totalNeto });
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo aplicar.");
@@ -158,7 +168,25 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
   const donde = (i: Incidencia) => [i.linea > 0 ? `Fila ${i.linea}` : null, i.columna ? `«${i.columna}»` : null].filter(Boolean).join(", ");
 
   return (
-    <section className="panel space-y-4 p-5" aria-labelledby="importar-comisiones" data-importar-comisiones>
+    <section
+      className={embebido ? "space-y-4" : "panel space-y-4 p-5"}
+      aria-labelledby={embebido ? undefined : "importar-comisiones"}
+      aria-label={embebido ? "Archivo de la planilla de comisiones" : undefined}
+      data-importar-comisiones
+    >
+      {embebido ? (
+        <div className="space-y-2 text-sm text-gray-600">
+          <p>
+            Suba el formato de comisiones (Deducciones → Exportar → «Formato de comisiones»), la plantilla de esta planilla o la hoja del
+            ERP de ventas: se reconocen los encabezados de siempre y, si no trae código, cada fila se busca por el nombre. Antes de aplicar
+            verá cada línea y los totales.
+            {conLineas && <span className="font-medium text-gray-800"> Esta planilla ya tiene líneas: aplicar las reemplaza todas.</span>}
+          </p>
+          <a href={`/api/planillas/${planillaId}/comisiones`} className="inline-flex font-medium text-blue-700 hover:text-blue-900" data-descargar-plantilla>
+            Descargar la plantilla de esta planilla, con sus vendedores y montos
+          </a>
+        </div>
+      ) : (
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-2xl">
           <h2 id="importar-comisiones" className="text-base font-semibold text-gray-900">Llenar con la plantilla</h2>
@@ -172,6 +200,15 @@ export default function ImportarComisiones({ planillaId, conLineas, puedeAsignar
         </div>
         <a href={`/api/planillas/${planillaId}/comisiones`} className="btn btn-secondary" data-descargar-plantilla>Descargar plantilla</a>
       </div>
+      )}
+
+      {aplicado && !revision && (
+        <div role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-900" data-comisiones-aplicadas>
+          Planilla de comisiones de {unidad ?? "la sucursal"} llena: {aplicado.empleados} {aplicado.empleados === 1 ? "empleado" : "empleados"}, neto{" "}
+          {formatCurrency(aplicado.totalNeto)}.{" "}
+          <Link href={`/planillas/${planillaId}`} className="font-medium underline">Abrir la planilla</Link> para revisarla y confirmarla.
+        </div>
+      )}
 
       {marcados === 0 && !conLineas && (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-sin-marcados>

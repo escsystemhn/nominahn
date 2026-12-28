@@ -1,22 +1,28 @@
 /**
- * Crear una planilla de comisiones: una sucursal (o un grupo entero) y un mes de pago, en
- * borrador y sin líneas. Las líneas llegan después con la plantilla (`/api/planillas/[id]/comisiones`).
- * Sólo con el módulo encendido en Configuración (`PLANILLA_COMISIONES`).
+ * Planillas de comisiones. Sólo con el módulo encendido en Configuración (`PLANILLA_COMISIONES`).
+ *
+ *   GET  → las que están en borrador y esta cuenta puede llenar: las que ofrece Deducciones →
+ *          Importar al elegir «Comisiones» (pedido de Edbin, 2026-12-28).
+ *   POST → crear una: una sucursal (o un grupo entero) y un mes de pago, en borrador y sin
+ *          líneas. Las líneas llegan después con la plantilla (`/api/planillas/[id]/comisiones`).
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { requerirPermiso } from "@/lib/auth/guard";
+import { puede, requerirPermiso } from "@/lib/auth/guard";
+import { alcanceEsTotal, filtroSucursales } from "@/lib/auth/alcance";
 import { audit, getClientInfo } from "@/lib/audit";
 import { parsearBody, zId, zIdOpcional } from "@/lib/http/validar";
-import { alcanceCubreUnidad } from "@/lib/payroll/alcance-planilla";
+import { accesoAPlanilla, alcanceCubreUnidad } from "@/lib/payroll/alcance-planilla";
+import { contarQuienesGananComisiones } from "@/lib/payroll/planilla-comisiones-bd";
 import { asegurarTipoRapFijo } from "@/lib/payroll/rap-manual-bd";
 import { ESTADOS_OCUPAN_PERIODO, textoEstadoPlanilla, type EstadoPlanilla } from "@/lib/payroll/estado-planilla";
 import { divisionesHabilitadas, validarAlcanceOrg } from "@/lib/organizacion/estructura-bd";
 import { comisionesHabilitadas } from "@/lib/payroll/comisiones-config";
-import { errorDeMeses, rangoDelMes } from "@/lib/payroll/planilla-comisiones";
+import { errorDeMeses, mesDeFecha, nombreMes, rangoDelMes } from "@/lib/payroll/planilla-comisiones";
+import { describirAlcance } from "@/lib/organizacion/estructura";
 
 const schema = z.object({
   empresaId: zId,
@@ -28,11 +34,52 @@ const schema = z.object({
   mesVentas: z.string().trim(),
 });
 
+const APAGADO = "La planilla de comisiones no está habilitada. Se habilita en Configuración → Módulos opcionales.";
+
+export async function GET() {
+  // Llenarla es de quien calcula planillas, igual que en la planilla misma.
+  const g = await requerirPermiso("planillas.calcular");
+  if (!g.ok) return g.response;
+  if (!(await comisionesHabilitadas(prisma))) return NextResponse.json({ error: APAGADO }, { status: 403 });
+
+  const planillas = await prisma.planilla.findMany({
+    where: {
+      clase: "COMISIONES", estado: "BORRADOR",
+      ...(alcanceEsTotal(g.usuario) ? {} : { sucursal: filtroSucursales(g.usuario) }),
+    },
+    select: {
+      id: true, empresaId: true, sucursalId: true, divisionId: true, departamentoId: true, fechaInicio: true, fechaFin: true, mesVentas: true,
+      sucursal: { select: { nombre: true } }, division: { select: { nombre: true } }, departamento: { select: { nombre: true } },
+      _count: { select: { detalles: true } },
+    },
+    orderBy: [{ fechaInicio: "desc" }, { sucursal: { nombre: "asc" } }],
+    take: 100,
+  });
+  // Con alcance limitado, sólo las que el POST del archivo dejaría llenar.
+  const llenables = alcanceEsTotal(g.usuario)
+    ? planillas
+    : (await Promise.all(planillas.map(async (p) =>
+        alcanceCubreUnidad(g.usuario, p) && (await accesoAPlanilla(prisma, g.usuario, p.id)) === "total" ? p : null))).filter((p) => p !== null);
+
+  return NextResponse.json({
+    planillas: await Promise.all(llenables.map(async (p) => ({
+      id: p.id,
+      // La unidad como la nombra la planilla: la más concreta («Pagsa SPS») o el grupo.
+      unidad: p.departamento?.nombre ?? p.division?.nombre ?? describirAlcance(p),
+      mesPago: nombreMes(mesDeFecha(p.fechaInicio)),
+      mesVentas: p.mesVentas ? nombreMes(mesDeFecha(p.mesVentas)) : null,
+      lineas: p._count.detalles,
+      marcados: await contarQuienesGananComisiones(prisma, p),
+    }))),
+    puedeAsignar: puede(g.usuario, "deducciones.configurar"),
+  });
+}
+
 export async function POST(req: NextRequest) {
   const g = await requerirPermiso("planillas.calcular");
   if (!g.ok) return g.response;
   if (!(await comisionesHabilitadas(prisma))) {
-    return NextResponse.json({ error: "La planilla de comisiones no está habilitada. Se habilita en Configuración → Módulos opcionales." }, { status: 403 });
+    return NextResponse.json({ error: APAGADO }, { status: 403 });
   }
 
   const parsed = await parsearBody(req, schema);

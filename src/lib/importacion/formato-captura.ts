@@ -456,8 +456,8 @@ export function notasFormatoComisiones(d: Pick<DatosFormatoComisiones, "grupo" |
     `Planilla de comisiones de ${unidad}: ventas de ${nombreMes(d.mesVentas)}, pagadas en ${pago}. Van los empleados marcados «Gana comisiones» en su ficha, por departamento${d.secciones.length > 1 ? `, con las ${d.etiquetaSucursales.toLowerCase()} una debajo de otra` : ""}.`,
     "Escriba en Lempiras la comisión de cada vendedor y lo que se le descuenta de cada tipo. Deje en blanco lo que no aplica: una fila sin comisión ni descuentos no entra en la planilla.",
     d.planillaExiste
-      ? `Súbalo en la planilla de comisiones de ${unidad} de ${pago}: Planillas → esa planilla → «Llenar con la plantilla». Antes de aplicar verá cada línea y los totales.`
-      : `Todavía no hay planilla de comisiones de ${unidad} de ${pago}. Créela en Planillas → Nueva planilla → Comisiones, con ${unidad} y el mes de pago ${pago}, y suba este archivo ahí («Llenar con la plantilla»). Antes de aplicar verá cada línea y los totales.`,
+      ? `Súbalo en Deducciones → Importar: en «Planilla» elija «Comisiones» y la de ${unidad}, pago de ${pago}. También se puede subir en esa planilla («Llenar con la plantilla»). Antes de aplicar verá cada línea y los totales.`
+      : `Todavía no hay planilla de comisiones de ${unidad} de ${pago}. Créela en Planillas → Nueva planilla → Comisiones, con ${unidad} y el mes de pago ${pago}; luego suba este archivo en Deducciones → Importar, eligiendo «Comisiones» en «Planilla». Antes de aplicar verá cada línea y los totales.`,
     "Al aplicarlo, lo que trae el archivo reemplaza todas las líneas de esa planilla de comisiones: quien no venga con montos queda fuera.",
     "El archivo es de ese grupo o sucursal y de ese mes: no se puede subir en la planilla de otra sucursal o de otro mes, ni en Deducciones → Importar → Montos del período. No cambie el nombre de las hojas.",
     "El código del empleado es la referencia: es lo único que se lee para saber de quién es la fila. Por eso la hoja está protegida y sólo se pueden escribir los montos. Si necesita quitar la protección: Revisar → Desproteger hoja (no tiene contraseña).",

@@ -197,7 +197,9 @@ describe("el formato de comisiones de todo un grupo", () => {
     const sin = notasFormatoComisiones(grupo());
     expect(sin[0]).toMatch(/^Planilla de comisiones de Grupo Prueba: ventas de noviembre de 2026, pagadas en diciembre de 2026\..*con las sucursales una debajo de otra/);
     expect(sin.join(" ")).toMatch(/Todavía no hay planilla de comisiones de Grupo Prueba de diciembre de 2026\. Créela en Planillas → Nueva planilla → Comisiones/);
-    expect(notasFormatoComisiones({ ...grupo(), planillaExiste: true }).join(" ")).toMatch(/Súbalo en la planilla de comisiones de Grupo Prueba de diciembre de 2026/);
+    expect(sin.join(" ")).toMatch(/Deducciones → Importar, eligiendo «Comisiones» en «Planilla»/);
+    // Se sube donde se importan las deducciones ordinarias (Edbin, 2026-12-28).
+    expect(notasFormatoComisiones({ ...grupo(), planillaExiste: true }).join(" ")).toMatch(/Súbalo en Deducciones → Importar: en «Planilla» elija «Comisiones» y la de Grupo Prueba, pago de diciembre de 2026/);
   });
 
   it("el nombre del archivo lleva la unidad sin tildes y el mes de pago", () => {

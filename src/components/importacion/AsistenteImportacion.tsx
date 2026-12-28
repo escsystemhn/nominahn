@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import EstadoBadge from "@/components/ui/EstadoBadge";
 import FranjaCifras from "@/components/ui/FranjaCifras";
 import SelectorPeriodo, { periodoInicial } from "@/components/payroll/SelectorPeriodo";
+import { ArchivoDeComisiones, CampoPlanillaComisiones, usePlanillasDeComisiones } from "./ComisionesEnImportacion";
 import { errorDePeriodo, frasePeriodo, type TipoPlanillaPeriodo } from "@/lib/payroll/periodos-planilla";
 import { CATEGORIAS } from "@/lib/deducciones/tipos";
 import type { ArchivoOtroPeriodo, DestinoArchivo, InformeValidacion, ModoImportacion, RecursoImportacion, ResultadoImportacion, TipoSugerido, TotalColumna } from "@/lib/importacion/tipos";
@@ -37,8 +38,9 @@ interface Props {
   /**
    * Ofrece además importar los montos de un período (deducciones por empleado), que
    * pasa a ser la opción inicial. `puedeDescargar`: puede bajar el archivo del período.
+   * `comisiones`: el módulo está encendido y «Planilla» ofrece también «Comisiones».
    */
-  montosDelPeriodo?: { tipoPlanilla: TipoPlanillaPeriodo; puedeDescargar: boolean; puedeCrearTipos: boolean };
+  montosDelPeriodo?: { tipoPlanilla: TipoPlanillaPeriodo; puedeDescargar: boolean; puedeCrearTipos: boolean; comisiones?: boolean };
   /** Campos que se mandan con el archivo (el plan de horarios al que se importa). */
   extras?: Record<string, string>;
   /** Plantillas propias, en lugar de las genéricas del recurso (la del plan ya trae su gente). */
@@ -85,8 +87,14 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
   // El archivo de la última revisión: al crear los tipos que faltan se vuelve a revisar sin pedirlo otra vez.
   const [archivoActual, setArchivoActual] = useState<File | null>(null);
   const [nuevos, setNuevos] = useState<ColumnaNueva[]>([]);
+  // «Comisiones» en «Planilla»: el archivo va a una planilla de comisiones en borrador.
+  const [deComisiones, setDeComisiones] = useState(false);
+  const [planillaComisiones, setPlanillaComisiones] = useState("");
+  const comisiones = usePlanillasDeComisiones(deComisiones);
+  const elegidaComisiones = comisiones.planillas.find((p) => p.id === planillaComisiones) ?? comisiones.planillas[0];
 
   const porPeriodo = variante === "montos";
+  const enComisiones = porPeriodo && deComisiones;
   const ruta = porPeriodo ? `/api/importar/${recurso}/periodo` : `/api/importar/${recurso}`;
   const errorPeriodo = porPeriodo ? errorDePeriodo(periodo) : null;
   const archivoDelPeriodo = `/api/exportar/${recurso}?${new URLSearchParams({ tipoPlanilla: periodo.tipo, desde: periodo.desde, hasta: periodo.hasta })}`;
@@ -237,7 +245,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
           <div>
             <h2 className="text-lg font-bold text-gray-900">{titulo}</h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              {paso === "subir" && "Paso 1 de 3: elegir archivo"}
+              {paso === "subir" && (enComisiones ? "Planilla de comisiones: elegir archivo, revisar y aplicar" : "Paso 1 de 3: elegir archivo")}
               {paso === "revisar" && "Paso 2 de 3: revisar antes de aplicar"}
               {paso === "hecho" && "Paso 3 de 3: listo"}
             </p>
@@ -289,8 +297,19 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
 
               {porPeriodo ? (
                 <div className="space-y-3">
-                  <SelectorPeriodo id="importar-periodo" valor={periodo} onCambio={setPeriodo} />
-                  {errorPeriodo
+                  <SelectorPeriodo
+                    id="importar-periodo"
+                    valor={periodo}
+                    onCambio={setPeriodo}
+                    comisiones={montosDelPeriodo?.comisiones ? {
+                      activo: deComisiones,
+                      onCambio: (a) => { setDeComisiones(a); setError(null); },
+                      campo: <CampoPlanillaComisiones id="importar-periodo" estado={comisiones} valor={elegidaComisiones?.id ?? ""} onCambio={setPlanillaComisiones} />,
+                    } : undefined}
+                  />
+                  {enComisiones
+                    ? <ArchivoDeComisiones estado={comisiones} planilla={elegidaComisiones} />
+                    : errorPeriodo
                     ? <p className="text-sm text-red-700" role="alert">{errorPeriodo}</p>
                     : (
                       <p className="text-sm text-gray-600">
@@ -303,7 +322,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                         </span>
                       </p>
                     )}
-                  {montosDelPeriodo?.puedeDescargar && !errorPeriodo && (
+                  {montosDelPeriodo?.puedeDescargar && !errorPeriodo && !enComisiones && (
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                       <a href={`${archivoDelPeriodo}&formato=xlsx`} className="inline-flex items-center gap-2 text-blue-700 hover:text-blue-900 font-medium">
                         Descargar el archivo de este período, con sus empleados y montos
@@ -356,6 +375,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
               </>
               )}
 
+              {!enComisiones && (
               <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
                 <input
                   ref={inputArchivo}
@@ -374,6 +394,7 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
                   o por punto y coma, y guardado en cualquier codificación.
                 </p>
               </div>
+              )}
 
               {cargando && <p className="text-sm text-gray-500">Leyendo y validando…</p>}
             </div>
@@ -636,7 +657,8 @@ export default function AsistenteImportacion({ recurso, titulo, ayuda, montosDel
           )}
           {paso === "subir" && (
             <button onClick={onCerrar} className="btn btn-ghost">
-              Cancelar
+              {/* Con comisiones, aplicar ocurre dentro de la ventana: cerrar no deshace nada. */}
+              {enComisiones ? "Cerrar" : "Cancelar"}
             </button>
           )}
         </div>

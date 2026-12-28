@@ -190,8 +190,8 @@ export default function FormatoComisiones({ fechaInicial, encabezado, onCerrar }
 
           <p className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-700">
             Los vendedores marcados «Gana comisiones», por departamento{!divisionId && opciones.conDivisiones ? `, con las ${et.sucursales.toLowerCase()} una debajo de otra` : ""}: escriba
-            la comisión y lo que se descuenta de cada tipo; los totales se calculan solos. Súbalo en la planilla de comisiones de esa
-            {opciones.conDivisiones && divisionId ? ` ${et.sucursal.toLowerCase()}` : ` ${et.grupo.toLowerCase()}`} y mes («Llenar con la plantilla»): ahí verá cada línea antes de aplicar. La descarga queda registrada en la auditoría.
+            la comisión y lo que se descuenta de cada tipo; los totales se calculan solos. Súbalo en Importar, eligiendo «Comisiones» en
+            «Planilla» y la planilla de esa{opciones.conDivisiones && divisionId ? ` ${et.sucursal.toLowerCase()}` : ` ${et.grupo.toLowerCase()}`} y mes: verá cada línea antes de aplicar. La descarga queda registrada en la auditoría.
           </p>
         </>
       )}

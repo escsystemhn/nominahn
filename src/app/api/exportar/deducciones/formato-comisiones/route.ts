@@ -9,8 +9,9 @@
  *          planillas de comisiones que ya existen y las columnas.
  *   POST { sucursalId, divisionId, mesPago, mesVentas, columnas, recordar } → el .xlsx.
  *
- * Sale lleno con lo que ya tiene la planilla de comisiones del mes, si existe. Se sube en ella
- * (Planillas → la planilla → «Llenar con la plantilla»); su hoja oculta dice de qué grupo,
+ * Sale lleno con lo que ya tiene la planilla de comisiones del mes, si existe. Se sube en
+ * Deducciones → Importar con «Comisiones» en «Planilla», o en la planilla misma («Llenar con la
+ * plantilla»); su hoja oculta dice de qué grupo,
  * sucursal y mes es, para que valga aunque la planilla se cree después de descargarlo.
  *
  * Con la estructura de grupos, el grupo es la `Sucursal` y cada sucursal, una `Division`

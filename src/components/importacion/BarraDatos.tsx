@@ -195,7 +195,7 @@ export default function BarraDatos({
           recurso={recurso}
           titulo={tituloImportacion}
           ayuda={ayudaImportacion}
-          montosDelPeriodo={periodoPlanilla ? { tipoPlanilla: periodoPlanilla, puedeDescargar: puedeExportar, puedeCrearTipos } : undefined}
+          montosDelPeriodo={periodoPlanilla ? { tipoPlanilla: periodoPlanilla, puedeDescargar: puedeExportar, puedeCrearTipos, comisiones: formatoComisiones } : undefined}
           onCerrar={() => setAsistente(false)}
         />
       )}
