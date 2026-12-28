@@ -1,5 +1,5 @@
 # Rama generada automáticamente — no editar
 
-Servidor standalone de NominaHN compilado desde `main` (e8859d1) por
+Servidor standalone de NominaHN compilado desde `main` (1d78d1b) por
 `.github/workflows/compilar-seenode.yml`. Seenode la despliega tal cual.
 Cualquier cambio va en `main`; ver README-DEPLOY.md.

@@ -114,7 +114,7 @@
     },
     "outputFileTracingRoot": "/home/runner/work/nominahn/nominahn",
     "allowedDevOrigins": [
-      "10.1.0.119"
+      "10.0.138.4"
     ],
     "enablePrerenderSourceMaps": true,
     "cacheComponents": false,
